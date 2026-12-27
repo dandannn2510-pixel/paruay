@@ -23,9 +23,10 @@ import { hashSecret, verifySecret, generateIdempotencyKey } from '../utils/crypt
 import { bahtToSatang, satangToBaht, calcLineTotalSatang, getBangkokDateKey } from '../utils/money';
 import { idbGet, idbSet, listSyncOps } from '../services/localDb';
 import { queueOfflineOperation, flushSyncQueue, getActiveDbProvider } from '../services/syncEngine';
+import { hydrateStoreFromCloud, upsertCloudStoreProduct } from '../services/cloudStore';
 import { buildCartItem, executeCheckout, executeRefundOrVoid, executeRestock } from '../services/posEngine';
 import { useAuth } from './AuthContext';
-import { ROLES, PERMISSIONS, hasPermission, normalizeRole } from '../utils/rbac';
+import { PERMISSIONS, hasPermission, normalizeRole } from '../utils/rbac';
 
 const StoreContext = createContext(null);
 
@@ -52,13 +53,24 @@ function writeLsSafe(key, value) {
 }
 
 export function StoreProvider({ children }) {
-  const { activeStore, activeRole, isDemoMode, setDemoRole, currentUser } = useAuth();
-  const storeId = activeStore?.id || 'store_demo';
+  const auth = useAuth();
+  const boundaryKey = auth.activeStore?.id || (auth.isDemoMode ? 'store_demo' : 'guest');
+  return (
+    <StoreProviderInner key={boundaryKey} auth={auth}>
+      {children}
+    </StoreProviderInner>
+  );
+}
+
+function StoreProviderInner({ children, auth }) {
+  const { activeStore, activeRole, isDemoMode, setDemoRole, currentUser } = auth;
+  const storeId = activeStore?.id || (isDemoMode ? 'store_demo' : 'guest');
   const prefix = makePrefix(storeId);
   const setupMethod = activeStore?.setupMethod || 'starter_pack';
 
   const loadInitialProducts = useCallback(
     (targetStoreId, targetPrefix, method) => {
+      if (targetStoreId === 'guest') return [];
       const saved = readLs(targetPrefix + 'products', null);
       if (Array.isArray(saved)) {
         return saved
@@ -74,7 +86,7 @@ export function StoreProvider({ children }) {
             units: Array.isArray(p.units) ? p.units : [],
           }));
       }
-      if (targetStoreId !== 'store_demo' && method === 'empty') {
+      if (targetStoreId !== 'store_demo' && method !== 'starter_pack') {
         return [];
       }
       return INITIAL_PRODUCTS;
@@ -101,6 +113,7 @@ export function StoreProvider({ children }) {
   const [customers, setCustomers] = useState(() => readLs(prefix + 'customers', []));
   const [promotions, setPromotions] = useState(() => readLs(prefix + 'promotions', []));
   const [onlineOrders, setOnlineOrders] = useState(() => readLs(prefix + 'online_orders', []));
+  const [incompleteQueue, setIncompleteQueue] = useState(() => readLs(prefix + 'incomplete_queue', []));
   const [lastImportBatch, setLastImportBatch] = useState(null);
 
   // Sync & Online Status
@@ -114,24 +127,24 @@ export function StoreProvider({ children }) {
     () => activeStore?.branches?.[0]?.id || 'branch_main'
   );
 
-  const hydratedStoreRef = useRef(storeId);
+  const [hydratedStoreId, setHydratedStoreId] = useState(null);
 
   // Reload all tenant state cleanly whenever activeStore changes (strict multi-tenant boundary!)
   useEffect(() => {
-    hydratedStoreRef.current = storeId;
+    setHydratedStoreId(null);
     let cancelled = false;
 
     async function hydrateTenant() {
       const idbBundle = await idbGet(`tenant_bundle_${storeId}`);
       if (cancelled) return;
 
-      if (idbBundle) {
+      if (idbBundle && idbBundle.storeId === storeId) {
         setProducts(Array.isArray(idbBundle.products) ? idbBundle.products : loadInitialProducts(storeId, prefix, setupMethod));
         setSuppliers(Array.isArray(idbBundle.suppliers) ? idbBundle.suppliers : INITIAL_SUPPLIERS);
         setSettings({
           ...INITIAL_SETTINGS,
-          shopName: activeStore?.name || INITIAL_SETTINGS.shopName,
           ...(idbBundle.settings || {}),
+          shopName: idbBundle.settings?.shopName || activeStore?.name || INITIAL_SETTINGS.shopName,
         });
         setActiveShift(idbBundle.activeShift ?? null);
         setShiftHistory(Array.isArray(idbBundle.shiftHistory) ? idbBundle.shiftHistory : []);
@@ -143,13 +156,15 @@ export function StoreProvider({ children }) {
         setCustomers(Array.isArray(idbBundle.customers) ? idbBundle.customers : []);
         setPromotions(Array.isArray(idbBundle.promotions) ? idbBundle.promotions : []);
         setOnlineOrders(Array.isArray(idbBundle.onlineOrders) ? idbBundle.onlineOrders : []);
+        setIncompleteQueue(Array.isArray(idbBundle.incompleteQueue) ? idbBundle.incompleteQueue : []);
       } else {
+        const lsSettings = readLs(prefix + 'settings', {});
         setProducts(loadInitialProducts(storeId, prefix, setupMethod));
         setSuppliers(readLs(prefix + 'suppliers', INITIAL_SUPPLIERS));
         setSettings({
           ...INITIAL_SETTINGS,
-          shopName: activeStore?.name || INITIAL_SETTINGS.shopName,
-          ...readLs(prefix + 'settings', {}),
+          ...lsSettings,
+          shopName: lsSettings.shopName || activeStore?.name || INITIAL_SETTINGS.shopName,
         });
         setActiveShift(readLs(prefix + 'active_shift', null));
         setShiftHistory(readLs(prefix + 'shift_history', []));
@@ -161,11 +176,24 @@ export function StoreProvider({ children }) {
         setCustomers(readLs(prefix + 'customers', []));
         setPromotions(readLs(prefix + 'promotions', []));
         setOnlineOrders(readLs(prefix + 'online_orders', []));
+        setIncompleteQueue(readLs(prefix + 'incomplete_queue', []));
+      }
+      // If store is backed by real Supabase Cloud, hydrate cross-device records
+      if (activeStore?.cloudBacked && !cancelled) {
+        const cloud = await hydrateStoreFromCloud(storeId);
+        if (cloud.ok && !cancelled) {
+          if (cloud.products.length > 0) setProducts(cloud.products);
+          if (cloud.salesHistory.length > 0) setSalesHistory(cloud.salesHistory);
+          if (cloud.expenses.length > 0) setExpenses(cloud.expenses);
+          if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
+          setCloudSyncStatus('connected');
+        }
       }
       setActiveBranchId(activeStore?.branches?.[0]?.id || 'branch_main');
       const ops = await listSyncOps(storeId);
       if (!cancelled) {
         setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
+        setHydratedStoreId(storeId);
       }
     }
 
@@ -173,11 +201,11 @@ export function StoreProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, loadInitialProducts]);
+  }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, activeStore?.cloudBacked, loadInitialProducts]);
 
   // Persist tenant bundle to IndexedDB (primary, high capacity) + lightweight localStorage mirror
   useEffect(() => {
-    if (hydratedStoreRef.current !== storeId) return;
+    if (!storeId || storeId === 'guest' || hydratedStoreId !== storeId) return;
     const bundle = {
       storeId,
       products,
@@ -193,6 +221,7 @@ export function StoreProvider({ children }) {
       customers,
       promotions,
       onlineOrders,
+      incompleteQueue,
       updatedAt: new Date().toISOString(),
     };
     idbSet(`tenant_bundle_${storeId}`, bundle);
@@ -200,7 +229,9 @@ export function StoreProvider({ children }) {
     writeLsSafe(prefix + 'settings', settings);
     writeLsSafe(prefix + 'sales_history', salesHistory.slice(0, 100));
     writeLsSafe(prefix + 'online_orders', onlineOrders.slice(0, 50));
+    writeLsSafe(prefix + 'incomplete_queue', incompleteQueue.slice(0, 200));
   }, [
+    hydratedStoreId,
     storeId,
     prefix,
     products,
@@ -216,6 +247,7 @@ export function StoreProvider({ children }) {
     customers,
     promotions,
     onlineOrders,
+    incompleteQueue,
   ]);
 
   // Online / Offline listeners + Auto Sync when reconnected
@@ -249,10 +281,19 @@ export function StoreProvider({ children }) {
     };
   }, [triggerSyncNow]);
 
-  // Ensure default PIN hash exists (never plain text!)
+  // SECURITY: Only Demo mode uses a default PIN ('1234'). Real stores require owner to set their own PIN!
   useEffect(() => {
-    if (!settings.adminPinHash) {
-      const legacyPlain = settings.adminPin || '1234';
+    if (!settings.adminPinHash && isDemoMode) {
+      hashSecret('1234', `pin_${storeId}`).then((hashed) => {
+        setSettings((prev) => {
+          const copy = { ...prev, adminPinHash: hashed };
+          delete copy.adminPin;
+          return copy;
+        });
+      });
+    } else if (settings.adminPin && !settings.adminPinHash) {
+      // Migrate any legacy plain-text PIN to PBKDF2 hash immediately
+      const legacyPlain = settings.adminPin;
       hashSecret(legacyPlain, `pin_${storeId}`).then((hashed) => {
         setSettings((prev) => {
           const copy = { ...prev, adminPinHash: hashed };
@@ -261,7 +302,7 @@ export function StoreProvider({ children }) {
         });
       });
     }
-  }, [settings.adminPinHash, settings.adminPin, storeId]);
+  }, [settings.adminPinHash, settings.adminPin, storeId, isDemoMode]);
 
   const userRole = normalizeRole(activeRole);
   const setUserRole = (nextRole) => {
@@ -649,7 +690,34 @@ export function StoreProvider({ children }) {
       minStockAlert: Number(productData.minStockAlert) || 0,
     };
     setProducts((prev) => [newProduct, ...prev]);
+    if (activeStore?.cloudBacked) {
+      upsertCloudStoreProduct(storeId, newProduct).catch(() => {});
+    }
     return newProduct;
+  };
+
+  // ---------- INCOMPLETE PRODUCT QUEUE (FOR BULK SCAN MODE) ----------
+  const addToIncompleteQueue = (entry) => {
+    const cleanBarcode = String(entry.barcode || '').trim();
+    if (!cleanBarcode) return { success: false, error: 'ไม่มีรหัสบาร์โค้ด' };
+    if (incompleteQueue.some((i) => i.barcode === cleanBarcode)) {
+      return { success: false, duplicate: true, error: 'บาร์โค้ดนี้อยู่ในคิวรอเติมข้อมูลแล้ว' };
+    }
+    const item = {
+      id: 'inq_' + Date.now() + '_' + Math.random().toString(36).slice(2, 4),
+      barcode: cleanBarcode,
+      name: String(entry.name || '').trim(),
+      brand: String(entry.brand || '').trim(),
+      image: entry.image || '',
+      note: String(entry.note || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    setIncompleteQueue((prev) => [item, ...prev]);
+    return { success: true, item };
+  };
+
+  const removeFromIncompleteQueue = (queueId) => {
+    setIncompleteQueue((prev) => prev.filter((q) => q.id !== queueId));
   };
 
   const bulkImportProducts = (validRows) => {
@@ -991,7 +1059,8 @@ export function StoreProvider({ children }) {
     if (settings.adminPinHash) {
       return verifySecret(String(enteredPin), settings.adminPinHash, `pin_${storeId}`);
     }
-    return String(enteredPin) === '1234';
+    // Real stores with no PIN configured cannot be bypassed with '1234'
+    return false;
   };
 
   // ---------- FULL STORE BACKUP & RESTORE (DATA PORTABILITY / PDPA) ----------
@@ -1052,6 +1121,7 @@ export function StoreProvider({ children }) {
         customers,
         promotions,
         onlineOrders,
+        incompleteQueue,
         lastImportBatch,
         isOnline,
         isCloudConnected,
@@ -1078,6 +1148,8 @@ export function StoreProvider({ children }) {
         adjustStock,
         updateProductPrice,
         addProduct,
+        addToIncompleteQueue,
+        removeFromIncompleteQueue,
         bulkImportProducts,
         undoLastImport,
         updateProduct,

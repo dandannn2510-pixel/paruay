@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Search,
   Database,
@@ -12,12 +12,15 @@ import {
   ShieldCheck,
   FileSpreadsheet,
   Layers,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useAuth } from '../context/AuthContext';
 import { GLOBAL_CATEGORIES } from '../data/thaiProductCatalog';
 import {
-  getAllVerifiedGlobalProducts,
+  getSeparatedProductHubDatasets,
   lookupBarcodeWaterfall,
   listCommunitySubmissions,
   submitCommunityProduct,
@@ -27,16 +30,31 @@ import {
   autoGuessColumnMapping,
   validateImportRows,
   getProductHubStats,
+  SOURCE_LABELS_TH,
 } from '../services/productHub';
 import { generateInStoreBarcode, inspectBarcode } from '../utils/barcode';
+
+const PAGE_SIZE = 40;
+
+const VERIFICATION_BADGE_TH = {
+  verified: { label: 'ตรวจจากฉลากแล้ว', cls: 'status-normal' },
+  barcode_available: { label: 'มีบาร์โค้ดสากล (Open Data)', cls: 'status-normal' },
+  local_product: { label: 'รหัสร้านค้า (20...)', cls: 'status-low' },
+  starter_template: { label: 'ต้นแบบรอผูกบาร์โค้ด', cls: 'status-low' },
+  pending: { label: 'รอตรวจสอบ', cls: 'status-low' },
+  needs_review: { label: 'รอตรวจสอบ', cls: 'status-low' },
+  rejected: { label: 'ไม่ผ่าน', cls: 'status-out' },
+};
 
 export function ProductHubView() {
   const { products, addProduct, bulkImportProducts, undoLastImport, lastImportBatch } = useStore();
   const { currentUser } = useAuth();
 
-  const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'lookup' | 'import' | 'community'
+  const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'lookup' | 'import' | 'community' | 'quality'
+  const [sourceFilter, setSourceFilter] = useState('external_open_data'); // 'external_open_data' | 'starter_template' | 'local_product' | 'community_verified' | 'all'
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [page, setPage] = useState(1);
   const [toast, setToast] = useState('');
 
   // Barcode Lookup Waterfall state
@@ -68,7 +86,39 @@ export function ProductHubView() {
   const [validationResult, setValidationResult] = useState(null);
 
   const stats = getProductHubStats();
-  const globalCatalog = getAllVerifiedGlobalProducts();
+  const datasets = useMemo(() => getSeparatedProductHubDatasets(), [submissions]);
+
+  const activeSourceList = useMemo(() => {
+    if (sourceFilter === 'external_open_data') return datasets.externalOpenData;
+    if (sourceFilter === 'starter_template') return datasets.starterTemplates;
+    if (sourceFilter === 'local_product') return datasets.localTemplates;
+    if (sourceFilter === 'community_verified') return datasets.verifiedCommunity;
+    return [
+      ...datasets.externalOpenData,
+      ...datasets.verifiedCommunity,
+      ...datasets.starterTemplates,
+      ...datasets.localTemplates,
+    ];
+  }, [datasets, sourceFilter]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    return activeSourceList.filter((gp) => {
+      const matchQ =
+        !q ||
+        gp.productNameTh.toLowerCase().includes(q) ||
+        (gp.productNameEn && gp.productNameEn.toLowerCase().includes(q)) ||
+        (gp.brand && gp.brand.toLowerCase().includes(q)) ||
+        (gp.subcategory && gp.subcategory.toLowerCase().includes(q)) ||
+        (gp.gtin && gp.gtin.includes(q));
+      const matchCat = categoryFilter === 'all' || gp.category === categoryFilter;
+      return matchQ && matchCat;
+    });
+  }, [activeSourceList, search, categoryFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredCatalog.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedCatalog = filteredCatalog.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -112,6 +162,7 @@ export function ProductHubView() {
       stock: gp.isWeighted ? 5 : (gp.conversionRate || 1) * 2,
       minStockAlert: gp.isWeighted ? 2 : 5,
       units,
+      image: gp.imageUrl || '',
       globalProductId: gp.id,
     });
     showToast(`เพิ่ม "${gp.productNameTh}" เข้าร้านแล้ว`);
@@ -156,13 +207,13 @@ export function ProductHubView() {
     setSubBrand('');
     setSubVariant('');
     setSubConsent(false);
-    showToast('ส่งข้อมูลสินค้าเข้าคิวตรวจสอบเรียบร้อยแล้ว');
+    showToast('ส่งข้อมูลสินค้าเข้าคิวตรวจสอบแล้ว');
   };
 
   const handleModerate = (id, nextStatus) => {
     reviewCommunitySubmission(id, nextStatus, 'ตรวจสอบโดยผู้ดูแล', currentUser?.email || 'reviewer');
     setSubmissions(listCommunitySubmissions());
-    showToast(`อัปเดตสถานะเป็น ${nextStatus} แล้ว`);
+    showToast('อัปเดตสถานะแล้ว');
   };
 
   const handleReportIssue = (gp) => {
@@ -173,7 +224,7 @@ export function ProductHubView() {
       detail: 'ผู้ใช้แจ้งตรวจสอบข้อมูลสินค้า',
       reportedBy: currentUser?.email || 'user',
     });
-    showToast(`ส่งรายงานตรวจสอบข้อมูล "${gp.productNameTh}" แล้ว`);
+    showToast(`แจ้งตรวจสอบข้อมูล "${gp.productNameTh}" แล้ว`);
   };
 
   // Bulk Import Handlers
@@ -220,30 +271,21 @@ export function ProductHubView() {
     }
   };
 
-  const filteredCatalog = globalCatalog.filter((gp) => {
-    const q = search.toLowerCase().trim();
-    const matchQ =
-      !q ||
-      gp.productNameTh.toLowerCase().includes(q) ||
-      (gp.brand && gp.brand.toLowerCase().includes(q)) ||
-      (gp.subcategory && gp.subcategory.toLowerCase().includes(q)) ||
-      (gp.gtin && gp.gtin.includes(q));
-    const matchCat = categoryFilter === 'all' || gp.category === categoryFilter;
-    return matchQ && matchCat;
-  });
-
   return (
     <div className="page-shell">
       <div className="section-header">
         <div>
-          <h2>คลังสินค้ากลางพารวย (Product Hub)</h2>
+          <h2>คลังสินค้ากลางพารวย</h2>
           <p className="section-subtitle">
-            ค้นหาบาร์โค้ด นำเข้าสินค้าจาก CSV/Excel/JSON และเลือกชุดสินค้าเริ่มต้นสำหรับร้านค้าไทย
+            ค้นหาสินค้าด้วยบาร์โค้ด นำเข้ารายการจาก Excel/CSV และเลือกเพิ่มสินค้าจากฐานข้อมูลเปิดของไทย
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <span className="status-pill status-normal">
-            สินค้าผ่านการตรวจสอบ: {stats.verifiedGlobalCount} รายการ
+            บาร์โค้ดสากลพร้อมใช้: {stats.validGlobalGtinCount} รายการ
+          </span>
+          <span className="status-pill status-low">
+            ชุดสินค้าเริ่มต้น: {stats.starterTemplateCount + stats.localBarcodeTemplateCount} รายการ
           </span>
         </div>
       </div>
@@ -260,7 +302,7 @@ export function ProductHubView() {
         <ShieldCheck size={18} />
         <span>
           คลังสินค้ากลางเก็บเฉพาะชื่อสินค้า ยี่ห้อ ขนาด หมวดหมู่ และบาร์โค้ดเท่านั้น
-          ราคาทุน ราคาขาย สต็อก และยอดขายของร้านคุณจะไม่ถูกเปิดเผยสู่ฐานข้อมูลกลาง
+          ราคาทุน ราคาขาย สต็อก และยอดขายของร้านคุณไม่ถูกส่งออกไปยังฐานข้อมูลกลาง
         </span>
       </div>
 
@@ -272,7 +314,7 @@ export function ProductHubView() {
           onClick={() => setActiveTab('catalog')}
         >
           <Database size={16} />
-          <span>ชุดสินค้าเริ่มต้น ({globalCatalog.length})</span>
+          <span>คลังสินค้า ({stats.totalCatalogCount})</span>
         </button>
         <button
           type="button"
@@ -280,7 +322,7 @@ export function ProductHubView() {
           onClick={() => setActiveTab('lookup')}
         >
           <Search size={16} />
-          <span>ค้นหาบาร์โค้ดตามลำดับ</span>
+          <span>ค้นหาสินค้าด้วยบาร์โค้ด</span>
         </button>
         <button
           type="button"
@@ -288,7 +330,7 @@ export function ProductHubView() {
           onClick={() => setActiveTab('import')}
         >
           <FileSpreadsheet size={16} />
-          <span>นำเข้า CSV / Excel / JSON</span>
+          <span>นำเข้า Excel / CSV / JSON</span>
         </button>
         <button
           type="button"
@@ -296,30 +338,89 @@ export function ProductHubView() {
           onClick={() => setActiveTab('community')}
         >
           <Share2 size={16} />
-          <span>คลังสินค้าชุมชน ({submissions.length})</span>
+          <span>ส่งสินค้าเข้าคลังชุมชน ({submissions.length})</span>
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'quality' ? 'active' : ''}`}
+          onClick={() => setActiveTab('quality')}
+        >
+          <BarChart3 size={16} />
+          <span>คุณภาพข้อมูล</span>
         </button>
       </div>
 
-      {/* TAB 1: Curated Thai Starter Catalog */}
+      {/* TAB 1: Separated Catalog Browser */}
       {activeTab === 'catalog' && (
         <div>
+          {/* Separated Source Pills — honest separation of Open Data vs Templates vs Local */}
+          <div className="hub-source-pills" role="tablist" aria-label="แยกแหล่งข้อมูลสินค้า">
+            <button
+              type="button"
+              className={`hub-source-pill ${sourceFilter === 'external_open_data' ? 'active' : ''}`}
+              onClick={() => { setSourceFilter('external_open_data'); setPage(1); }}
+            >
+              Open Food Facts ไทย ({datasets.externalOpenData.length})
+            </button>
+            <button
+              type="button"
+              className={`hub-source-pill ${sourceFilter === 'starter_template' ? 'active' : ''}`}
+              onClick={() => { setSourceFilter('starter_template'); setPage(1); }}
+            >
+              ชุดสินค้าเริ่มต้น · รอผูกบาร์โค้ด ({datasets.starterTemplates.length})
+            </button>
+            <button
+              type="button"
+              className={`hub-source-pill ${sourceFilter === 'local_product' ? 'active' : ''}`}
+              onClick={() => { setSourceFilter('local_product'); setPage(1); }}
+            >
+              รหัสบาร์โค้ดร้านค้า 20... ({datasets.localTemplates.length})
+            </button>
+            <button
+              type="button"
+              className={`hub-source-pill ${sourceFilter === 'community_verified' ? 'active' : ''}`}
+              onClick={() => { setSourceFilter('community_verified'); setPage(1); }}
+            >
+              ชุมชนพารวยตรวจแล้ว ({datasets.verifiedCommunity.length})
+            </button>
+          </div>
+
+          {sourceFilter === 'external_open_data' && (
+            <div className="inline-alert inline-alert-info mb-3 text-xs">
+              <span>
+                <strong>แหล่งข้อมูลเปิดแยกส่วน:</strong> รายการในแท็บนี้นำเข้าจาก Open Food Facts (สัญญาอนุญาต ODbL 1.0 · รูปภาพ CC BY-SA 4.0)
+                ผ่านการตรวจรูปแบบบาร์โค้ด GTIN จริงแล้วทั้งหมด {datasets.externalOpenData.length} รายการ
+                (รหัสสินค้าไทย GS1 885 จำนวน {stats.gs1Thailand885Count} รายการ) — แยกขาดจากข้อมูลราคาและสต็อกส่วนตัวของร้านค้า
+              </span>
+            </div>
+          )}
+
+          {sourceFilter === 'starter_template' && (
+            <div className="inline-alert inline-alert-warning mb-3 text-xs">
+              <span>
+                ชุดสินค้าเริ่มต้น {datasets.starterTemplates.length} รายการนี้เป็นแม่แบบชื่อสินค้าทั่วไป ยังไม่มีรหัสบาร์โค้ดแบรนด์จริง (ไม่ถูกนับรวมเป็นบาร์โค้ดผ่านการตรวจสอบ)
+                คุณสามารถเพิ่มเข้าร้านแล้วค่อยยิงบาร์โค้ดจริงของสินค้ามาผูกภายหลังได้
+              </span>
+            </div>
+          )}
+
           <div className="filter-controls-bar">
             <div className="search-input-wrapper flex-1">
               <Search size={18} className="input-icon" />
               <input
                 type="text"
                 className="form-control"
-                placeholder="ค้นหาชื่อสินค้า หมวดย่อย หรือบาร์โค้ด..."
+                placeholder="ค้นหาชื่อสินค้า ยี่ห้อ หรือบาร์โค้ด เช่น 885..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
               />
             </div>
             <select
               className="form-control select-dropdown"
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
+              onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }}
             >
-              <option value="all">ทุกหมวดหมู่ ({globalCatalog.length})</option>
+              <option value="all">ทุกหมวดหมู่ ({activeSourceList.length})</option>
               {GLOBAL_CATEGORIES.map((c) => (
                 <option key={c.id} value={c.id}>{c.nameTh}</option>
               ))}
@@ -331,74 +432,135 @@ export function ProductHubView() {
               <thead>
                 <tr>
                   <th>สินค้า</th>
-                  <th>หมวดย่อย</th>
-                  <th>หน่วย / แปลงหน่วย</th>
-                  <th>แหล่งข้อมูล</th>
+                  <th>ยี่ห้อ / ขนาด</th>
+                  <th>หน่วย</th>
+                  <th>แหล่งข้อมูลและสถานะ</th>
                   <th className="text-center">จัดการ</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredCatalog.map((gp) => (
-                  <tr key={gp.id}>
-                    <td>
-                      <strong className="block">{gp.productNameTh}</strong>
-                      <span className="text-xs text-muted font-mono">
-                        {gp.gtin ? gp.gtin : 'พร้อมผูกบาร์โค้ดจริงของร้าน'}
-                      </span>
-                    </td>
-                    <td>{gp.subcategory || '-'}</td>
-                    <td>
-                      <span className="badge-tag tag-discrete">{gp.unit}</span>
-                      {gp.packUnit && gp.conversionRate > 1 && (
-                        <span className="text-xs text-muted ml-2">
-                          1 {gp.packUnit} = {gp.conversionRate} {gp.unit}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="text-xs text-muted">{gp.dataSource}</span>
-                    </td>
-                    <td>
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => handleAddGlobalToStore(gp)}
-                        >
-                          <Plus size={14} />
-                          <span>เพิ่มเข้าร้าน</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          title="แจ้งข้อมูลไม่ถูกต้อง"
-                          onClick={() => handleReportIssue(gp)}
-                        >
-                          <Flag size={14} />
-                        </button>
-                      </div>
+                {pagedCatalog.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="text-center py-8 text-muted">
+                      ไม่พบสินค้าที่ตรงกับคำค้นหา
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  pagedCatalog.map((gp) => {
+                    const badge = VERIFICATION_BADGE_TH[gp.verificationStatus] || VERIFICATION_BADGE_TH.starter_template;
+                    return (
+                      <tr key={gp.id}>
+                        <td>
+                          <div className="flex items-center gap-3">
+                            {gp.imageUrl ? (
+                              <img
+                                src={gp.imageUrl}
+                                alt={gp.productNameTh}
+                                className="hub-thumb"
+                                loading="lazy"
+                              />
+                            ) : null}
+                            <div>
+                              <strong className="block">{gp.productNameTh}</strong>
+                              <span className="text-xs text-muted font-mono">
+                                {gp.gtin ? `${gp.gtin} (${gp.barcodeType})` : 'ยังไม่มีบาร์โค้ด (ต้นแบบ)'}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="text-sm">{gp.brand || '-'}</div>
+                          <div className="text-xs text-muted">{gp.variant || gp.subcategory || ''}</div>
+                        </td>
+                        <td>
+                          <span className="badge-tag tag-discrete">{gp.unit}</span>
+                          {gp.packUnit && gp.conversionRate > 1 && (
+                            <span className="text-xs text-muted ml-2">
+                              1 {gp.packUnit} = {gp.conversionRate} {gp.unit}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <div className="text-xs font-medium">{SOURCE_LABELS_TH[gp.dataSource] || gp.dataSource}</div>
+                          <span className={`status-pill ${badge.cls} mt-1`}>{badge.label}</span>
+                        </td>
+                        <td>
+                          <div className="flex items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => handleAddGlobalToStore(gp)}
+                            >
+                              <Plus size={14} />
+                              <span>เพิ่มเข้าร้าน</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              title="แจ้งข้อมูลไม่ถูกต้อง"
+                              onClick={() => handleReportIssue(gp)}
+                            >
+                              <Flag size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between mt-3">
+              <span className="text-xs text-muted">
+                แสดง {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredCatalog.length)} จาก {filteredCatalog.length} รายการ
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={14} />
+                  <span>ก่อนหน้า</span>
+                </button>
+                <span className="text-xs font-medium">
+                  หน้า {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  <span>ถัดไป</span>
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* TAB 2: Barcode Lookup Waterfall */}
+      {/* TAB 2: Barcode Lookup */}
       {activeTab === 'lookup' && (
         <div className="pos-card-box">
           <h3 className="card-box-title">
             <Search size={18} className="text-primary" />
-            <span>ค้นหาบาร์โค้ดตามลำดับ (Store -&gt; Cache -&gt; Product Hub -&gt; Open Food Facts)</span>
+            <span>ค้นหาสินค้าด้วยบาร์โค้ด</span>
           </h3>
+          <p className="text-xs text-muted mb-3">
+            ระบบค้นหาเรียงจาก: สินค้าในร้าน → แคชในเครื่อง → คลังสินค้าพารวยและชุดข้อมูล Open Food Facts ไทย → ค้นหาออนไลน์จาก Open Food Facts API
+          </p>
 
           <form onSubmit={handleWaterfallLookup} className="flex gap-2 mb-4">
             <input
               type="text"
               className="form-control font-mono flex-1"
-              placeholder="กรอกหรือยิงบาร์โค้ด EAN-13 / EAN-8 / UPC เช่น 8850999320004 หรือ 2000000000164"
+              placeholder="กรอกหรือยิงบาร์โค้ด เช่น 8851613101378 หรือ 2000000000164"
               value={lookupInput}
               onChange={(e) => setLookupInput(e.target.value)}
             />
@@ -410,7 +572,7 @@ export function ProductHubView() {
           {lookupResult && (
             <div className="lookup-result-box">
               <div className="flex items-center justify-between mb-2">
-                <strong>ผลการตรวจสอบบาร์โค้ด ({lookupResult.validation?.type})</strong>
+                <strong>ผลการตรวจบาร์โค้ด ({lookupResult.validation?.type})</strong>
                 <span className={`status-pill ${lookupResult.validation?.valid ? 'status-normal' : 'status-out'}`}>
                   {lookupResult.validation?.valid ? 'รูปแบบถูกต้อง' : lookupResult.validation?.error || 'ไม่ผ่าน Check Digit'}
                 </span>
@@ -428,12 +590,17 @@ export function ProductHubView() {
                     </div>
                   ) : lookupResult.globalProduct ? (
                     <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div>
-                        <strong className="text-base">{lookupResult.globalProduct.productNameTh}</strong>
-                        <p className="text-xs text-muted">
-                          {lookupResult.globalProduct.brand ? `ยี่ห้อ: ${lookupResult.globalProduct.brand} | ` : ''}
-                          {lookupResult.globalProduct.attribution || lookupResult.globalProduct.dataSource}
-                        </p>
+                      <div className="flex items-center gap-3">
+                        {lookupResult.globalProduct.imageUrl && (
+                          <img src={lookupResult.globalProduct.imageUrl} alt={lookupResult.globalProduct.productNameTh} className="hub-thumb" />
+                        )}
+                        <div>
+                          <strong className="text-base">{lookupResult.globalProduct.productNameTh}</strong>
+                          <p className="text-xs text-muted">
+                            {lookupResult.globalProduct.brand ? `ยี่ห้อ: ${lookupResult.globalProduct.brand} · ` : ''}
+                            {lookupResult.globalProduct.attribution || SOURCE_LABELS_TH[lookupResult.globalProduct.dataSource] || lookupResult.globalProduct.dataSource}
+                          </p>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -449,7 +616,7 @@ export function ProductHubView() {
               ) : (
                 <div className="inline-alert inline-alert-warning">
                   <AlertCircle size={18} />
-                  <span>ยังไม่มีสินค้านี้ในฐานข้อมูล — คุณสามารถกรอกเพิ่มเข้าร้านเองและส่งเข้าคลังชุมชนได้</span>
+                  <span>ยังไม่มีสินค้านี้ในคลังกลาง — เพิ่มเข้าร้านด้วยตัวเองและส่งเข้าคลังชุมชนได้เลย</span>
                 </div>
               )}
             </div>
@@ -463,7 +630,7 @@ export function ProductHubView() {
           <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
             <h3 className="card-box-title mb-0">
               <Upload size={18} className="text-primary" />
-              <span>นำเข้าสินค้าจำนวนมาก (CSV / Excel TSV / JSON)</span>
+              <span>นำเข้าสินค้าจำนวนมาก (Excel TSV / CSV / JSON)</span>
             </h3>
             {lastImportBatch && (
               <button
@@ -481,18 +648,18 @@ export function ProductHubView() {
           </div>
 
           <div className="form-group">
-            <label className="form-label">อัปโหลดไฟล์ .csv หรือ .json หรือวางตารางที่คัดลอกจาก Excel ด้านล่าง</label>
+            <label className="form-label">อัปโหลดไฟล์ .csv / .json หรือคัดลอกตารางจาก Excel มาวางด้านล่าง</label>
             <input type="file" accept=".csv,.tsv,.txt,.json" className="form-control mb-2" onChange={handleImportFile} />
             <textarea
               rows={5}
               className="form-control font-mono text-xs"
-              placeholder={'ชื่อสินค้า,บาร์โค้ด,ราคาขาย,ราคาทุน,คงเหลือ,หน่วย\nน้ำดื่มตัวอย่าง,2000000099018,7,4.5,48,ขวด'}
+              placeholder={'ชื่อสินค้า,บาร์โค้ด,ราคาขาย,ราคาทุน,คงเหลือ,หน่วย\nน้ำดื่มขวดเล็ก 600 มล.,2000000099018,7,4.5,48,ขวด'}
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
             />
           </div>
 
-          <div className="flex gap-2 mb-4">
+          <div className="flex gap-2 mb-4 flex-wrap">
             <button
               type="button"
               className="btn btn-secondary"
@@ -500,7 +667,7 @@ export function ProductHubView() {
               disabled={!importText.trim()}
             >
               <Layers size={16} />
-              <span>ตรวจสอบและดูตัวอย่างก่อนบันทึก</span>
+              <span>ตรวจข้อมูลก่อนบันทึก</span>
             </button>
             <button
               type="button"
@@ -511,7 +678,7 @@ export function ProductHubView() {
                 runParse(sample);
               }}
             >
-              ใส่ข้อมูลตัวอย่าง CSV
+              ใส่ตัวอย่างตาราง CSV
             </button>
           </div>
 
@@ -521,7 +688,7 @@ export function ProductHubView() {
 
           {parsedImport?.headers?.length > 0 && (
             <div className="mb-4">
-              <h4 className="font-bold text-sm mb-2">จับคู่คอลัมน์ (Column Mapping)</h4>
+              <h4 className="font-bold text-sm mb-2">จับคู่คอลัมน์</h4>
               <div className="mapping-grid">
                 {[
                   { key: 'name', label: 'ชื่อสินค้า *' },
@@ -554,13 +721,13 @@ export function ProductHubView() {
               <div className="flex flex-wrap gap-2 mb-3">
                 <span className="status-pill status-normal">พร้อมนำเข้า: {validationResult.validRows.length} รายการ</span>
                 <span className="status-pill status-low">พบซ้ำ (ข้าม): {validationResult.duplicateRows.length} รายการ</span>
-                <span className="status-pill status-out">ข้อมูลไม่ถูกต้อง: {validationResult.errorRows.length} รายการ</span>
+                <span className="status-pill status-out">ข้อมูลไม่ครบ: {validationResult.errorRows.length} รายการ</span>
               </div>
 
               {validationResult.errorRows.length > 0 && (
                 <div className="inline-alert inline-alert-danger mb-3">
                   <div>
-                    <strong>รายการที่ผิดพลาด:</strong>
+                    <strong>รายการที่ต้องแก้ไข:</strong>
                     {validationResult.errorRows.slice(0, 5).map((er, i) => (
                       <div key={i} className="text-xs">แถว {er.rowNum}: {er.name || '-'} — {er.reason}</div>
                     ))}
@@ -571,7 +738,7 @@ export function ProductHubView() {
               {validationResult.duplicateRows.length > 0 && (
                 <div className="inline-alert inline-alert-warning mb-3">
                   <div>
-                    <strong>รายการซ้ำที่จะไม่นำเข้าซ้ำ:</strong>
+                    <strong>รายการซ้ำ (ข้ามอัตโนมัติ):</strong>
                     {validationResult.duplicateRows.slice(0, 5).map((dr, i) => (
                       <div key={i} className="text-xs">แถว {dr.rowNum}: {dr.name} ({dr.barcode || '-'}) — {dr.reason}</div>
                     ))}
@@ -607,7 +774,7 @@ export function ProductHubView() {
                 <input
                   type="text"
                   className="form-control"
-                  placeholder="เช่น น้ำดื่ม 600 มล. แบรนด์..."
+                  placeholder="เช่น น้ำดื่ม 600 มล. ตรา..."
                   value={subName}
                   onChange={(e) => setSubName(e.target.value)}
                   required
@@ -632,7 +799,7 @@ export function ProductHubView() {
                   <input
                     type="text"
                     className="form-control"
-                    placeholder="เช่น ชื่อแบรนด์"
+                    placeholder="ระบุชื่อแบรนด์"
                     value={subBrand}
                     onChange={(e) => setSubBrand(e.target.value)}
                   />
@@ -691,7 +858,7 @@ export function ProductHubView() {
                     <div>
                       <strong className="block">{s.productNameTh}</strong>
                       <span className="text-xs text-muted font-mono">
-                        {s.gtin || 'ไม่มี GTIN'} | {s.brand || '-'} | สถานะ: {s.status}
+                        {s.gtin || 'ไม่มี GTIN'} · {s.brand || '-'} · {VERIFICATION_BADGE_TH[s.status]?.label || s.status}
                       </span>
                     </div>
                     <div className="flex gap-1">
@@ -718,6 +885,85 @@ export function ProductHubView() {
                       </button>
                     </div>
                   </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: Data Quality Dashboard (Transparent & Honest Metrics) */}
+      {activeTab === 'quality' && (
+        <div>
+          <div className="hub-dq-grid">
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">สินค้าในคลังทั้งหมด</span>
+              <span className="hub-dq-value">{stats.totalCatalogCount}</span>
+              <span className="hub-dq-sub">รวมทุกแหล่งข้อมูล (แยกประเภทชัดเจน)</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">มีบาร์โค้ดสากลถูกต้อง (GTIN)</span>
+              <span className="hub-dq-value text-success">{stats.validGlobalGtinCount}</span>
+              <span className="hub-dq-sub">รหัสไทย GS1 885 จำนวน {stats.gs1Thailand885Count} รายการ</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">ตรวจเทียบฉลากจริงแล้ว</span>
+              <span className="hub-dq-value">{stats.verifiedGlobalCount}</span>
+              <span className="hub-dq-sub">ไม่นับรวมแม่แบบต้นแบบหรือข้อมูลดิบที่ยังไม่ตรวจฉลาก</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">อัตราค้นหาบาร์โค้ดเจอ</span>
+              <span className="hub-dq-value">{stats.hitRatePct === null ? 'ยังไม่มีข้อมูล' : `${stats.hitRatePct}%`}</span>
+              <span className="hub-dq-sub">เจอ {stats.barcodeHits} · ไม่เจอ {stats.barcodeMisses} ครั้ง</span>
+            </div>
+          </div>
+
+          <div className="hub-dq-grid">
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">Open Food Facts ไทย (ODbL 1.0)</span>
+              <span className="hub-dq-value">{stats.openFoodFactsCount}</span>
+              <span className="hub-dq-sub">มีรูป CC BY-SA 4.0: {stats.withImageCount} รายการ</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">ชุดสินค้าเริ่มต้น (รอผูกบาร์โค้ด)</span>
+              <span className="hub-dq-value">{stats.starterTemplateCount}</span>
+              <span className="hub-dq-sub">รหัสบาร์โค้ดร้าน 20...: {stats.localBarcodeTemplateCount} รายการ</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">มีชื่อภาษาไทย</span>
+              <span className="hub-dq-value">{stats.withThaiNameCount}</span>
+              <span className="hub-dq-sub">จากทั้งหมด {stats.totalCatalogCount} รายการ</span>
+            </div>
+            <div className="hub-dq-card">
+              <span className="hub-dq-label">รอตรวจสอบ / แจ้งแก้ไข</span>
+              <span className="hub-dq-value">{stats.pendingSubmissions} / {stats.openReports}</span>
+              <span className="hub-dq-sub">ส่งเข้าชุมชนรอตรวจ · รายงานข้อมูลผิด</span>
+            </div>
+          </div>
+
+          <div className="pos-card-box">
+            <h3 className="card-box-title">
+              <AlertCircle size={18} className="text-warning" />
+              <span>บาร์โค้ดที่ร้านค้าค้นหาแล้วไม่พบล่าสุด ({stats.recentMisses.length})</span>
+            </h3>
+            {stats.recentMisses.length === 0 ? (
+              <p className="text-sm text-muted">ยังไม่มีประวัติบาร์โค้ดที่ค้นหาไม่พบในเครื่องนี้</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {stats.recentMisses.map((m) => (
+                  <button
+                    key={m.barcode}
+                    type="button"
+                    className="hub-miss-chip"
+                    onClick={() => {
+                      setSubGtin(m.barcode);
+                      setActiveTab('community');
+                    }}
+                    title="คลิกเพื่อเพิ่มข้อมูลสินค้านี้เข้าคลังชุมชน"
+                  >
+                    <span>{m.barcode}</span>
+                    <Plus size={12} />
+                  </button>
                 ))}
               </div>
             )}

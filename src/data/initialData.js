@@ -185,7 +185,7 @@ export const INITIAL_PRODUCTS = [
     stock: 22,
     barcode: '2000000000126',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1622484212850-cab596d629a2?w=400&q=80',
+    image: '',
     active: true,
   },
   {
@@ -244,7 +244,7 @@ export const INITIAL_PRODUCTS = [
     ],
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=400&q=80',
+    image: '',
     active: true,
   },
   {

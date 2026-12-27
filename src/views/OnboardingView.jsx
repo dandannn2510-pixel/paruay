@@ -46,9 +46,9 @@ export function OnboardingView({ onComplete }) {
 
   const legacyExists = hasLegacyV1Data();
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
     setError('');
-    const res = createStore({
+    const res = await createStore({
       name: storeName.trim(),
       storeType,
       setupMethod,

@@ -43,7 +43,7 @@ export function AssistantView({ onNavigate }) {
           </p>
         </div>
         <span className="status-pill status-normal">
-          <ShieldCheck size={14} /> คำนวณจากข้อมูลจริง 100%
+          <ShieldCheck size={14} /> อ้างอิงจากรายการขายของร้าน
         </span>
       </div>
 
@@ -114,7 +114,7 @@ export function AssistantView({ onNavigate }) {
           <div className="flex items-center justify-between mb-2">
             <h3 className="card-box-title mb-0">
               <PackageCheck size={18} className="text-primary" />
-              <span>แนะนำสินค้าที่ควรสั่งเพิ่ม (Smart Reorder)</span>
+              <span>ของที่ควรซื้อเพิ่ม</span>
             </h3>
             {onNavigate && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('restock')}>

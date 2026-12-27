@@ -18,12 +18,29 @@
  */
 
 import { THAI_GLOBAL_STARTER_CATALOG } from '../data/thaiProductCatalog.js';
+import { OPEN_FOOD_FACTS_THAILAND, OFF_THAILAND_META } from '../data/openFoodFactsThailand.js';
 import { getCachedHubProduct, setCachedHubProduct } from './localDb.js';
 import { inspectBarcode } from '../utils/barcode.js';
 
 const COMMUNITY_SUBMISSIONS_KEY = 'paruay_hub_community_submissions_v2';
 const COMMUNITY_REPORTS_KEY = 'paruay_hub_issue_reports_v2';
 const LOOKUP_STATS_KEY = 'paruay_hub_lookup_stats_v2';
+
+export const DATA_CATEGORY_LABELS_TH = {
+  starter_template: 'ชุดสินค้าเริ่มต้น (รอผูกบาร์โค้ด)',
+  local_product: 'รหัสบาร์โค้ดร้านค้า (20...)',
+  external_open_data: 'Open Food Facts ไทย (ODbL 1.0)',
+  community_verified: 'ชุมชนพารวย (ตรวจแล้ว)',
+  community_pending: 'ชุมชนพารวย (รอตรวจสอบ)',
+  rejected: 'ไม่ผ่านการตรวจสอบ',
+};
+
+export const SOURCE_LABELS_TH = {
+  curated_starter: 'ชุดสินค้าเริ่มต้น',
+  local_template: 'รหัสภายในร้าน',
+  open_food_facts: 'Open Food Facts (ODbL 1.0)',
+  community: 'ชุมชนพารวย',
+};
 
 function readJson(key, fallback) {
   try {
@@ -42,30 +59,61 @@ function writeJson(key, value) {
   }
 }
 
-function recordLookupMetric(found) {
-  const stats = readJson(LOOKUP_STATS_KEY, { hits: 0, misses: 0 });
-  if (found) stats.hits += 1;
-  else stats.misses += 1;
+function recordLookupMetric(found, missedBarcode = '') {
+  const stats = readJson(LOOKUP_STATS_KEY, { hits: 0, misses: 0, recentMisses: [] });
+  if (found) {
+    stats.hits += 1;
+  } else {
+    stats.misses += 1;
+    const code = String(missedBarcode || '').trim();
+    if (code) {
+      const existing = Array.isArray(stats.recentMisses) ? stats.recentMisses : [];
+      const filtered = existing.filter((m) => m.barcode !== code);
+      stats.recentMisses = [{ barcode: code, at: new Date().toISOString() }, ...filtered].slice(0, 30);
+    }
+  }
   writeJson(LOOKUP_STATS_KEY, stats);
 }
 
-export function getProductHubStats() {
-  const stats = readJson(LOOKUP_STATS_KEY, { hits: 0, misses: 0 });
-  const submissions = listCommunitySubmissions();
-  const reports = listIssueReports();
-  const verifiedCommunity = submissions.filter((s) => s.status === 'verified');
-  return {
-    starterCount: THAI_GLOBAL_STARTER_CATALOG.length,
-    verifiedGlobalCount: THAI_GLOBAL_STARTER_CATALOG.length + verifiedCommunity.length,
-    pendingSubmissions: submissions.filter((s) => s.status === 'pending' || s.status === 'needs_review').length,
-    openReports: reports.filter((r) => r.status === 'open').length,
-    barcodeHits: stats.hits,
-    barcodeMisses: stats.misses,
-  };
-}
+/**
+ * Returns separated catalog datasets with honest classification.
+ * NEVER counts starter templates without GTIN or in-store 20... items as verified global barcodes.
+ */
+export function getSeparatedProductHubDatasets() {
+  const starterTemplates = [];
+  const localTemplates = [];
 
-export function getAllVerifiedGlobalProducts() {
-  const community = listCommunitySubmissions()
+  for (const item of THAI_GLOBAL_STARTER_CATALOG) {
+    const gtin = String(item.gtin || '').trim();
+    const isInStore = gtin.startsWith('20');
+    if (gtin && isInStore) {
+      localTemplates.push({
+        ...item,
+        dataSource: 'local_template',
+        dataCategory: 'local_product',
+        verificationStatus: 'local_product',
+        hasThaiName: true,
+        imageUrl: '',
+      });
+    } else {
+      starterTemplates.push({
+        ...item,
+        dataSource: 'curated_starter',
+        dataCategory: 'starter_template',
+        verificationStatus: 'starter_template',
+        hasThaiName: true,
+        imageUrl: '',
+      });
+    }
+  }
+
+  const externalOpenData = OPEN_FOOD_FACTS_THAILAND.map((item) => ({
+    ...item,
+    attribution: 'ข้อมูลจาก Open Food Facts (ODbL 1.0)',
+  }));
+
+  const submissions = listCommunitySubmissions();
+  const verifiedCommunity = submissions
     .filter((s) => s.status === 'verified')
     .map((s) => ({
       id: s.id,
@@ -79,10 +127,70 @@ export function getAllVerifiedGlobalProducts() {
       netQuantity: s.netQuantity || null,
       unit: s.unit || 'ชิ้น',
       dataSource: 'community',
+      dataCategory: 'community_verified',
       verificationStatus: 'verified',
+      hasThaiName: /[\u0E00-\u0E7F]/.test(s.productNameTh || ''),
       verifiedAt: s.reviewedAt,
     }));
-  return [...THAI_GLOBAL_STARTER_CATALOG, ...community];
+
+  return {
+    starterTemplates,
+    localTemplates,
+    externalOpenData,
+    verifiedCommunity,
+    allSubmissions: submissions,
+  };
+}
+
+export function getProductHubStats() {
+  const stats = readJson(LOOKUP_STATS_KEY, { hits: 0, misses: 0, recentMisses: [] });
+  const { starterTemplates, localTemplates, externalOpenData, verifiedCommunity, allSubmissions } =
+    getSeparatedProductHubDatasets();
+  const reports = listIssueReports();
+
+  const allItems = [...externalOpenData, ...verifiedCommunity, ...starterTemplates, ...localTemplates];
+  const validGlobalGtinItems = [...externalOpenData, ...verifiedCommunity].filter((item) => {
+    if (!item.gtin) return false;
+    const chk = inspectBarcode(item.gtin);
+    return chk.valid && !chk.isInStore;
+  });
+  const gs1Thailand885Count = validGlobalGtinItems.filter((item) =>
+    String(item.gtin || '').startsWith('885')
+  ).length;
+  const withImageCount = allItems.filter((item) => Boolean(item.imageUrl)).length;
+  const withThaiNameCount = allItems.filter((item) =>
+    item.hasThaiName !== undefined ? item.hasThaiName : /[\u0E00-\u0E7F]/.test(item.productNameTh || '')
+  ).length;
+
+  const totalLookups = (stats.hits || 0) + (stats.misses || 0);
+  const hitRatePct = totalLookups > 0 ? Math.round((stats.hits / totalLookups) * 100) : null;
+
+  return {
+    totalCatalogCount: allItems.length,
+    starterTemplateCount: starterTemplates.length,
+    localBarcodeTemplateCount: localTemplates.length,
+    openFoodFactsCount: externalOpenData.length,
+    openFoodFactsMeta: OFF_THAILAND_META,
+    validGlobalGtinCount: validGlobalGtinItems.length,
+    gs1Thailand885Count,
+    // Strictly physical/manual verified products only (NOT templates!)
+    verifiedGlobalCount: verifiedCommunity.length,
+    withImageCount,
+    withThaiNameCount,
+    pendingSubmissions: allSubmissions.filter((s) => s.status === 'pending' || s.status === 'needs_review').length,
+    rejectedSubmissions: allSubmissions.filter((s) => s.status === 'rejected' || s.status === 'duplicate').length,
+    openReports: reports.filter((r) => r.status === 'open').length,
+    barcodeHits: stats.hits || 0,
+    barcodeMisses: stats.misses || 0,
+    hitRatePct,
+    recentMisses: Array.isArray(stats.recentMisses) ? stats.recentMisses : [],
+  };
+}
+
+export function getAllVerifiedGlobalProducts() {
+  const { externalOpenData, verifiedCommunity, starterTemplates, localTemplates } =
+    getSeparatedProductHubDatasets();
+  return [...externalOpenData, ...verifiedCommunity, ...starterTemplates, ...localTemplates];
 }
 
 // ----------------------------------------------------------------------------
@@ -139,19 +247,35 @@ export async function lookupBarcodeWaterfall(rawBarcode, storeProducts = [], opt
     };
   }
 
-  // Step 3: PARUAY Global Product Hub (Curated + Verified Community)
-  const globalMatch = getAllVerifiedGlobalProducts().find(
+  // Step 3: PARUAY Global Product Hub (Verified Community + Embedded Open Food Facts Thailand Snapshot)
+  const { verifiedCommunity, externalOpenData, localTemplates } = getSeparatedProductHubDatasets();
+  const hubMatch = [...verifiedCommunity, ...localTemplates].find(
     (g) => g.gtin && String(g.gtin).trim() === barcode
   );
-  if (globalMatch) {
-    await setCachedHubProduct(barcode, globalMatch);
+  if (hubMatch) {
+    await setCachedHubProduct(barcode, hubMatch);
     recordLookupMetric(true);
     return {
       found: true,
       source: 'paruay_hub',
-      sourceLabel: 'ฐานข้อมูลกลางพารวย',
+      sourceLabel: hubMatch.dataCategory === 'local_product' ? 'รหัสบาร์โค้ดร้านค้าพารวย' : 'คลังสินค้าชุมชนพารวย (ตรวจแล้ว)',
       validation,
-      globalProduct: globalMatch,
+      globalProduct: hubMatch,
+    };
+  }
+
+  const offSnapshotMatch = externalOpenData.find(
+    (g) => g.gtin && String(g.gtin).trim() === barcode
+  );
+  if (offSnapshotMatch) {
+    await setCachedHubProduct(barcode, offSnapshotMatch);
+    recordLookupMetric(true);
+    return {
+      found: true,
+      source: 'open_food_facts_snapshot',
+      sourceLabel: 'Open Food Facts ไทย (ออฟไลน์ · ODbL 1.0)',
+      validation,
+      globalProduct: offSnapshotMatch,
     };
   }
 
@@ -168,7 +292,7 @@ export async function lookupBarcodeWaterfall(rawBarcode, storeProducts = [], opt
           return {
             found: true,
             source: 'open_food_facts',
-            sourceLabel: 'Open Food Facts (ODbL 1.0)',
+            sourceLabel: 'Open Food Facts API (ODbL 1.0)',
             validation,
             globalProduct: offProduct,
           };
@@ -179,7 +303,7 @@ export async function lookupBarcodeWaterfall(rawBarcode, storeProducts = [], opt
     }
   }
 
-  recordLookupMetric(false);
+  recordLookupMetric(false, barcode);
   return {
     found: false,
     source: 'not_found',

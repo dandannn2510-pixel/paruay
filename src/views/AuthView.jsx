@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Mail, Lock, User, AlertCircle, CheckCircle2, Store, ShieldCheck, KeyRound } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { QA_ACCOUNTS_DIRECTORY, QA_TEST_PASSWORD } from '../data/qaAccounts';
+import { ALLOW_QA_ACCOUNTS } from '../utils/env';
 
 export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
   const { signIn, signUp, signInWithGoogle, requestPasswordReset, seedQaAccounts } = useAuth();
@@ -12,17 +12,33 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // QA Drawer state — ONLY populated via dynamic import when ALLOW_QA_ACCOUNTS is true (Dev/Staging)
   const [showQaDrawer, setShowQaDrawer] = useState(false);
+  const [qaDirectory, setQaDirectory] = useState([]);
+  const [qaPassHint, setQaPassHint] = useState('');
+
+  const handleToggleQaDrawer = async () => {
+    if (!ALLOW_QA_ACCOUNTS) return;
+    if (!showQaDrawer && qaDirectory.length === 0) {
+      const mod = await import('../data/qaAccounts');
+      setQaDirectory(mod.QA_ACCOUNTS_DIRECTORY);
+      setQaPassHint(mod.QA_TEST_PASSWORD);
+    }
+    setShowQaDrawer((v) => !v);
+  };
 
   const handleLoadAndFillQa = async (qaEmail) => {
+    if (!ALLOW_QA_ACCOUNTS) return;
     setError('');
     setLoading(true);
     try {
+      const mod = await import('../data/qaAccounts');
       await seedQaAccounts();
       setMode('login');
       setEmail(qaEmail);
-      setPassword(QA_TEST_PASSWORD);
-      setNotice(`เตรียมบัญชีทดสอบ ${qaEmail} พร้อมรหัสผ่านแล้ว กด "เข้าสู่ระบบ" ได้เลย`);
+      setPassword(mod.QA_TEST_PASSWORD);
+      setNotice(`เตรียมบัญชีทดสอบ ${qaEmail} แล้ว กด "เข้าสู่ระบบ" ได้เลย`);
     } finally {
       setLoading(false);
     }
@@ -84,21 +100,21 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
         </h2>
         <p className="auth-desc">
           {mode === 'signup'
-            ? 'สมัครครั้งเดียว สร้างร้านและเริ่มขายสินค้าชิ้นแรกได้ภายใน 3 นาที'
+            ? 'สมัครครั้งเดียว สร้างร้านและเริ่มขายสินค้าชิ้นแรกได้ในไม่กี่นาที'
             : mode === 'forgot'
             ? 'กรอกอีเมลที่ใช้สมัครเพื่อรับขั้นตอนตั้งรหัสผ่านใหม่'
             : 'กรอกอีเมลและรหัสผ่านเพื่อเข้าจัดการร้านของคุณ'}
         </p>
 
         {error && (
-          <div className="inline-alert inline-alert-danger" role="alert">
+          <div className="inline-alert inline-alert-danger mb-3" role="alert">
             <AlertCircle size={18} />
             <span>{error}</span>
           </div>
         )}
 
         {notice && (
-          <div className="inline-alert inline-alert-success" role="status">
+          <div className="inline-alert inline-alert-success mb-3" role="status">
             <CheckCircle2 size={18} />
             <span>{notice}</span>
           </div>
@@ -189,7 +205,7 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
           <>
             <div className="auth-divider"><span>หรือ</span></div>
             <button type="button" className="btn btn-secondary w-full" onClick={handleGoogle}>
-              <span>เข้าสู่ระบบด้วย Google (เมื่อตั้งค่าคลาวด์แล้ว)</span>
+              <span>เข้าสู่ระบบด้วย Google</span>
             </button>
           </>
         )}
@@ -198,14 +214,28 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
           {mode === 'login' ? (
             <p>
               ยังไม่มีบัญชี?{' '}
-              <button type="button" className="text-link-btn font-bold" onClick={() => { setError(''); setMode('signup'); }}>
+              <button
+                type="button"
+                className="text-link-btn font-bold"
+                onClick={() => {
+                  setError('');
+                  setMode('signup');
+                }}
+              >
                 สร้างร้านฟรี
               </button>
             </p>
           ) : (
             <p>
               มีบัญชีอยู่แล้ว?{' '}
-              <button type="button" className="text-link-btn font-bold" onClick={() => { setError(''); setMode('login'); }}>
+              <button
+                type="button"
+                className="text-link-btn font-bold"
+                onClick={() => {
+                  setError('');
+                  setMode('login');
+                }}
+              >
                 เข้าสู่ระบบ
               </button>
             </p>
@@ -217,43 +247,45 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
             </button>
           )}
 
-          {/* Collapsible QA Test Accounts Panel for full RBAC & Multi-Tenant Testing */}
-          <div className="mt-3 pt-3 border-t text-left">
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs w-full"
-              onClick={() => setShowQaDrawer((v) => !v)}
-            >
-              <KeyRound size={14} />
-              <span>{showQaDrawer ? 'ซ่อนบัญชีทดสอบระบบ (QA)' : 'เปิดชุดบัญชีทดสอบทุกบทบาท (6 บัญชี)'}</span>
-            </button>
+          {/* STRICTLY DEV/STAGING ONLY: Tree-shaken completely out of Production bundles! */}
+          {ALLOW_QA_ACCOUNTS && (
+            <div className="mt-3 pt-3 border-t text-left">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs w-full"
+                onClick={handleToggleQaDrawer}
+              >
+                <KeyRound size={14} />
+                <span>{showQaDrawer ? 'ซ่อนบัญชีทดสอบ (Dev/Staging)' : 'เปิดชุดบัญชีทดสอบ (Dev/Staging เท่านั้น)'}</span>
+              </button>
 
-            {showQaDrawer && (
-              <div className="mt-2 p-2.5 rounded-lg border bg-gray-50 flex flex-col gap-2">
-                <div className="flex items-center justify-between text-xs text-muted">
-                  <span className="flex items-center gap-1 font-bold text-gray-800">
-                    <ShieldCheck size={14} className="text-primary" /> รหัสผ่านทุกบัญชี:
-                  </span>
-                  <code className="font-mono font-bold text-primary">{QA_TEST_PASSWORD}</code>
+              {showQaDrawer && qaDirectory.length > 0 && (
+                <div className="mt-2 p-2.5 rounded-lg border bg-gray-50 flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-xs text-muted">
+                    <span className="flex items-center gap-1 font-bold text-gray-800">
+                      <ShieldCheck size={14} className="text-primary" /> รหัสผ่านทดสอบ:
+                    </span>
+                    <code className="font-mono font-bold text-primary">{qaPassHint}</code>
+                  </div>
+                  {qaDirectory.map((acc) => (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      className="btn btn-secondary btn-xs w-full"
+                      style={{ justifyContent: 'space-between', height: 'auto', padding: '0.45rem 0.65rem' }}
+                      onClick={() => handleLoadAndFillQa(acc.email)}
+                    >
+                      <div className="text-left min-w-0">
+                        <span className="block font-bold text-xs text-gray-800">{acc.roleLabel}</span>
+                        <span className="block font-mono text-xs text-muted">{acc.email}</span>
+                      </div>
+                      <span className="text-xs text-primary font-bold shrink-0">เลือก</span>
+                    </button>
+                  ))}
                 </div>
-                {QA_ACCOUNTS_DIRECTORY.map((acc) => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    className="btn btn-secondary btn-xs w-full justify-between"
-                    style={{ justifyContent: 'space-between', height: 'auto', padding: '0.45rem 0.65rem' }}
-                    onClick={() => handleLoadAndFillQa(acc.email)}
-                  >
-                    <div className="text-left min-w-0">
-                      <span className="block font-bold text-xs text-gray-800">{acc.roleLabel}</span>
-                      <span className="block font-mono text-xs text-muted">{acc.email}</span>
-                    </div>
-                    <span className="text-xs text-primary font-bold shrink-0">เลือก</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

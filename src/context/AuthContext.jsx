@@ -2,11 +2,14 @@
  * AuthContext.jsx
  * Multi-Tenant Authentication, Store Management, Onboarding & Demo Mode Controller.
  *
- * Isolation Guarantees:
- *   - Every registered store has its own unique storeId (`store_<id>`).
- *   - Demo mode uses `store_demo` which is strictly isolated from real stores and cloud DB.
- *   - Legacy v1 local users have their data automatically preserved under `store_legacy` without loss.
- *   - Passwords are NEVER stored in plain text (SHA-256 salted hash locally, or Supabase Auth when configured).
+ * Security & Environment Architecture:
+ *   - Primary Auth: Supabase Auth when VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY are configured.
+ *   - Local Offline Fallback: PBKDF2-HMAC-SHA256 (120,000 iterations + random salt) — NEVER plain SHA-256.
+ *   - Strict Production Isolation: QA test accounts are dynamically imported ONLY when ALLOW_QA_ACCOUNTS=true
+ *     (dev/staging), so ZERO QA code or test passwords enter Production bundles.
+ *   - Client Rate Limiting: Blocks brute-force login attempts after 5 failures for 60 seconds.
+ *   - Honest Mode Reporting: Exposes `authMode` ('cloud_supabase' | 'local_browser' | 'demo')
+ *     so UI never misleads users about cross-device cloud sync.
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
@@ -14,7 +17,12 @@ import { getSupabaseClient } from '../utils/supabase';
 import { hashSecret, verifySecret } from '../utils/crypto';
 import { ROLES, normalizeRole } from '../utils/rbac';
 import { DEFAULT_PLANS, resolveEffectivePlan } from '../utils/plans';
-import { buildQaSeedRecords } from '../data/qaAccounts';
+import { ALLOW_QA_ACCOUNTS } from '../utils/env';
+import {
+  ensureCloudProfile,
+  fetchUserCloudStores,
+  createCloudStore,
+} from '../services/cloudStore';
 
 const AuthContext = createContext(null);
 
@@ -23,6 +31,7 @@ const STORES_KEY = 'paruay_saas_stores_v2';
 const SESSION_KEY = 'paruay_saas_session_v2';
 const PLANS_OVERRIDE_KEY = 'paruay_saas_plans_override_v2';
 const AUDIT_KEY = 'paruay_saas_platform_audit_v2';
+const LOGIN_LIMIT_KEY = 'paruay_login_attempts_v2';
 
 function safeJsonParse(raw, fallback) {
   try {
@@ -45,23 +54,41 @@ export function hasLegacyV1Data() {
   try {
     return Boolean(
       localStorage.getItem('paruay_pos_products') ||
-      localStorage.getItem('paruay_pos_sales_history')
+        localStorage.getItem('paruay_pos_sales_history')
     );
   } catch {
     return false;
   }
 }
 
+function checkLoginRateLimit() {
+  const rec = safeJsonParse(localStorage.getItem(LOGIN_LIMIT_KEY), { fails: 0, lockedUntil: 0 });
+  if (rec.lockedUntil && rec.lockedUntil > Date.now()) {
+    const secs = Math.ceil((rec.lockedUntil - Date.now()) / 1000);
+    return { allowed: false, waitSeconds: secs };
+  }
+  return { allowed: true, waitSeconds: 0 };
+}
+
+function recordLoginAttempt(success) {
+  try {
+    if (success) {
+      localStorage.removeItem(LOGIN_LIMIT_KEY);
+      return;
+    }
+    const rec = safeJsonParse(localStorage.getItem(LOGIN_LIMIT_KEY), { fails: 0, lockedUntil: 0 });
+    const nextFails = (rec.fails || 0) + 1;
+    const lockedUntil = nextFails >= 5 ? Date.now() + 60_000 : 0;
+    localStorage.setItem(LOGIN_LIMIT_KEY, JSON.stringify({ fails: nextFails, lockedUntil }));
+  } catch {
+    // ignore
+  }
+}
+
 export function AuthProvider({ children }) {
-  const [users, setUsers] = useState(() =>
-    safeJsonParse(localStorage.getItem(USERS_KEY), [])
-  );
-  const [stores, setStores] = useState(() =>
-    safeJsonParse(localStorage.getItem(STORES_KEY), [])
-  );
-  const [session, setSession] = useState(() =>
-    safeJsonParse(localStorage.getItem(SESSION_KEY), null)
-  );
+  const [users, setUsers] = useState(() => safeJsonParse(localStorage.getItem(USERS_KEY), []));
+  const [stores, setStores] = useState(() => safeJsonParse(localStorage.getItem(STORES_KEY), []));
+  const [session, setSession] = useState(() => safeJsonParse(localStorage.getItem(SESSION_KEY), null));
   const [plansCatalog, setPlansCatalog] = useState(() => ({
     ...DEFAULT_PLANS,
     ...safeJsonParse(localStorage.getItem(PLANS_OVERRIDE_KEY), {}),
@@ -70,7 +97,6 @@ export function AuthProvider({ children }) {
     safeJsonParse(localStorage.getItem(AUDIT_KEY), [])
   );
 
-  // Sync to localStorage
   useEffect(() => {
     try { localStorage.setItem(USERS_KEY, JSON.stringify(users)); } catch { /* ignore */ }
   }, [users]);
@@ -107,43 +133,124 @@ export function AuthProvider({ children }) {
     setPlatformAuditLogs((prev) => [entry, ...prev.slice(0, 199)]);
   }, []);
 
-  const currentUser = session?.mode === 'demo'
-    ? {
-        id: 'demo_user',
-        email: 'demo@paruay.local',
-        fullName: 'ผู้ทดลองใช้งาน',
-        emailVerified: true,
-        isPlatformAdmin: false,
-      }
-    : users.find((u) => u.id === session?.userId) || null;
+  // Rehydrate live Supabase Auth session on mount (enables real cross-device login!)
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    let active = true;
 
-  // Stores accessible ONLY to the logged-in user (strict multi-tenant boundary!)
-  const userStores = session?.mode === 'demo'
-    ? [
-        {
-          id: 'store_demo',
-          name: 'ร้านตัวอย่าง พารวย',
-          slug: 'demo-shop',
-          storeType: 'grocery',
-          isDemo: true,
-          ownerId: 'demo_user',
-          members: [{ userId: 'demo_user', email: 'demo@paruay.local', fullName: 'ผู้ทดลองใช้งาน', role: ROLES.STORE_OWNER }],
-          branches: [{ id: 'branch_demo_main', name: 'สาขาหลัก (ตัวอย่าง)', isPrimary: true }],
-          subscription: { planCode: 'pro', status: 'trialing', trialEndsAt: new Date(Date.now() + 14 * 86400000).toISOString() },
-        },
-      ]
-    : currentUser
-    ? stores.filter(
-        (st) =>
-          st.ownerId === currentUser.id ||
-          (Array.isArray(st.members) && st.members.some((m) => m.userId === currentUser.id && m.active !== false))
-      )
-    : [];
+    async function syncCloudSession() {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const cloudUser = data?.session?.user;
+        if (!active || !cloudUser) return;
+
+        await ensureCloudProfile(cloudUser);
+        const cloudStoresRes = await fetchUserCloudStores(cloudUser.id);
+        if (!active) return;
+
+        const cleanEmail = String(cloudUser.email || '').toLowerCase();
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === cloudUser.id);
+          if (exists) return prev;
+          return [
+            ...prev,
+            {
+              id: cloudUser.id,
+              email: cleanEmail,
+              fullName: cloudUser.user_metadata?.full_name || cleanEmail.split('@')[0],
+              authProvider: 'supabase',
+              emailVerified: Boolean(cloudUser.email_confirmed_at),
+              isPlatformAdmin: false,
+              devices: [{ id: 'dev_cloud', label: 'Cloud Session', lastActiveAt: new Date().toISOString(), current: true }],
+              createdAt: cloudUser.created_at || new Date().toISOString(),
+            },
+          ];
+        });
+
+        if (cloudStoresRes.ok && cloudStoresRes.stores.length > 0) {
+          setStores((prev) => {
+            const cloudIds = new Set(cloudStoresRes.stores.map((s) => s.id));
+            return [...prev.filter((s) => !cloudIds.has(s.id)), ...cloudStoresRes.stores];
+          });
+          setSession((prev) => ({
+            mode: 'authenticated',
+            authProvider: 'supabase',
+            userId: cloudUser.id,
+            activeStoreId: prev?.activeStoreId || cloudStoresRes.stores[0].id,
+            loggedInAt: new Date().toISOString(),
+          }));
+        }
+      } catch {
+        // Offline or Supabase not migrated yet
+      }
+    }
+
+    syncCloudSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const currentUser =
+    session?.mode === 'demo'
+      ? {
+          id: 'demo_user',
+          email: 'demo@paruay.local',
+          fullName: 'ผู้ทดลองใช้งาน',
+          emailVerified: true,
+          isPlatformAdmin: false,
+          authProvider: 'demo',
+        }
+      : users.find((u) => u.id === session?.userId) || null;
+
+  const authMode =
+    session?.mode === 'demo'
+      ? 'demo'
+      : currentUser?.authProvider === 'supabase'
+      ? 'cloud_supabase'
+      : currentUser
+      ? 'local_browser'
+      : 'guest';
+
+  const userStores =
+    session?.mode === 'demo'
+      ? [
+          {
+            id: 'store_demo',
+            name: 'ร้านตัวอย่าง พารวย',
+            slug: 'demo-shop',
+            storeType: 'grocery',
+            isDemo: true,
+            ownerId: 'demo_user',
+            members: [
+              {
+                userId: 'demo_user',
+                email: 'demo@paruay.local',
+                fullName: 'ผู้ทดลองใช้งาน',
+                role: ROLES.STORE_OWNER,
+              },
+            ],
+            branches: [{ id: 'branch_demo_main', name: 'สาขาหลัก (ตัวอย่าง)', isPrimary: true }],
+            subscription: {
+              planCode: 'pro',
+              status: 'trialing',
+              trialEndsAt: new Date(Date.now() + 14 * 86400000).toISOString(),
+            },
+          },
+        ]
+      : currentUser
+      ? stores.filter(
+          (st) =>
+            st.ownerId === currentUser.id ||
+            (Array.isArray(st.members) &&
+              st.members.some((m) => m.userId === currentUser.id && m.active !== false))
+        )
+      : [];
 
   const activeStore =
     userStores.find((st) => st.id === session?.activeStoreId) || userStores[0] || null;
 
-  // Resolve user's role in the active store
   const activeRole = (() => {
     if (!currentUser || !activeStore) return ROLES.CASHIER;
     if (session?.mode === 'demo') return normalizeRole(session?.demoRole || ROLES.STORE_OWNER);
@@ -157,7 +264,7 @@ export function AuthProvider({ children }) {
     : resolveEffectivePlan(null, plansCatalog);
 
   // --------------------------------------------------------------------------
-  // Auth Actions: Sign Up, Login, Logout, Password Reset, Devices, Delete
+  // Sign Up, Sign In (Supabase Primary -> PBKDF2 Local Offline Fallback)
   // --------------------------------------------------------------------------
   const signUp = async ({ email, password, fullName }) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -172,10 +279,10 @@ export function AuthProvider({ children }) {
       return { success: false, error: 'อีเมลนี้สมัครใช้งานแล้ว กรุณาเข้าสู่ระบบ' };
     }
 
-    // Attempt Supabase Auth signup if configured (non-blocking fallback to local SaaS account)
     let authProvider = 'local';
     let remoteUserId = null;
     const supabase = getSupabaseClient();
+
     if (supabase) {
       try {
         const { data, error } = await supabase.auth.signUp({
@@ -186,24 +293,25 @@ export function AuthProvider({ children }) {
         if (!error && data?.user?.id) {
           authProvider = 'supabase';
           remoteUserId = data.user.id;
+          await ensureCloudProfile(data.user);
         }
       } catch {
-        // Fallback to local auth
+        // Fallback to local offline-first account
       }
     }
 
     const passwordHash = await hashSecret(password, `pw_${cleanEmail}`);
-    const isFirstPlatformUser = users.length === 0;
     const deviceLabel = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 60) : 'Web Browser';
 
     const newUser = {
       id: remoteUserId || 'usr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       email: cleanEmail,
       fullName: String(fullName || '').trim() || cleanEmail.split('@')[0],
-      passwordHash,
+      passwordHash: authProvider === 'supabase' ? '' : passwordHash,
       authProvider,
       emailVerified: authProvider === 'local',
-      isPlatformAdmin: isFirstPlatformUser,
+      // SECURITY: Never auto-grant platform_admin to public signups in production!
+      isPlatformAdmin: false,
       devices: [
         {
           id: 'dev_' + Date.now(),
@@ -218,81 +326,115 @@ export function AuthProvider({ children }) {
     setUsers((prev) => [...prev, newUser]);
     setSession({
       mode: 'authenticated',
+      authProvider,
       userId: newUser.id,
-      activeStoreId: null, // triggers onboarding
+      activeStoreId: null,
       loggedInAt: new Date().toISOString(),
     });
     appendAudit('user_signup', 'profile', newUser.id, { authProvider }, cleanEmail);
 
-    return { success: true, user: newUser, needsOnboarding: true };
+    return { success: true, user: newUser, authProvider, needsOnboarding: true };
   };
 
   const signIn = async ({ email, password }) => {
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const user = users.find((u) => u.email === cleanEmail);
+    const rate = checkLoginRateLimit();
+    if (!rate.allowed) {
+      return {
+        success: false,
+        error: `ลองเข้าสู่ระบบผิดหลายครั้ง กรุณารอ ${rate.waitSeconds} วินาทีแล้วลองใหม่`,
+      };
+    }
 
-    if (!user) {
-      // Try Supabase Auth sign in if cloud configured
-      const supabase = getSupabaseClient();
-      if (supabase) {
-        try {
-          const { data, error } = await supabase.auth.signInWithPassword({
+    const cleanEmail = String(email || '').trim().toLowerCase();
+
+    // 1. Try real Supabase Auth first when cloud is configured
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password,
+        });
+        if (!error && data?.user) {
+          recordLoginAttempt(true);
+          await ensureCloudProfile(data.user);
+          const cloudStoresRes = await fetchUserCloudStores(data.user.id);
+          const cloudStores = cloudStoresRes.ok ? cloudStoresRes.stores : [];
+
+          const cloudUserRec = {
+            id: data.user.id,
             email: cleanEmail,
-            password,
-          });
-          if (!error && data?.user) {
-            const passwordHash = await hashSecret(password, `pw_${cleanEmail}`);
-            const importedUser = {
-              id: data.user.id,
-              email: cleanEmail,
-              fullName: data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
-              passwordHash,
-              authProvider: 'supabase',
-              emailVerified: Boolean(data.user.email_confirmed_at),
-              isPlatformAdmin: false,
-              devices: [{ id: 'dev_' + Date.now(), label: 'อุปกรณ์ปัจจุบัน', lastActiveAt: new Date().toISOString(), current: true }],
-              createdAt: new Date().toISOString(),
-            };
-            setUsers((prev) => [...prev, importedUser]);
-            setSession({
-              mode: 'authenticated',
-              userId: importedUser.id,
-              activeStoreId: null,
-              loggedInAt: new Date().toISOString(),
+            fullName: data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
+            authProvider: 'supabase',
+            emailVerified: Boolean(data.user.email_confirmed_at),
+            isPlatformAdmin: false,
+            devices: [{ id: 'dev_' + Date.now(), label: 'อุปกรณ์ปัจจุบัน', lastActiveAt: new Date().toISOString(), current: true }],
+            createdAt: data.user.created_at || new Date().toISOString(),
+          };
+
+          setUsers((prev) => [...prev.filter((u) => u.id !== cloudUserRec.id), cloudUserRec]);
+          if (cloudStores.length > 0) {
+            setStores((prev) => {
+              const ids = new Set(cloudStores.map((s) => s.id));
+              return [...prev.filter((s) => !ids.has(s.id)), ...cloudStores];
             });
-            return { success: true, user: importedUser };
           }
-        } catch {
-          // continue to error
+
+          setSession({
+            mode: 'authenticated',
+            authProvider: 'supabase',
+            userId: cloudUserRec.id,
+            activeStoreId: cloudStores[0]?.id || null,
+            loggedInAt: new Date().toISOString(),
+          });
+          appendAudit('user_signin_cloud', 'profile', cloudUserRec.id, {}, cleanEmail);
+          return { success: true, user: cloudUserRec, needsOnboarding: cloudStores.length === 0 };
         }
+      } catch {
+        // Fall through to local offline check
       }
+    }
+
+    // 2. Local offline-first account verification (PBKDF2-HMAC-SHA256)
+    const user = users.find((u) => u.email === cleanEmail);
+    if (!user) {
+      recordLoginAttempt(false);
       return { success: false, error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' };
     }
 
     const ok = await verifySecret(password, user.passwordHash, `pw_${cleanEmail}`);
     if (!ok) {
+      recordLoginAttempt(false);
       return { success: false, error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' };
+    }
+
+    recordLoginAttempt(true);
+
+    // Transparently upgrade any legacy hash to PBKDF2 on successful login
+    if (user.passwordHash && !user.passwordHash.startsWith('pbkdf2_sha256$')) {
+      const upgradedHash = await hashSecret(password, `pw_${cleanEmail}`);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === user.id ? { ...u, passwordHash: upgradedHash } : u))
+      );
     }
 
     const ownedOrJoined = stores.filter(
       (st) =>
         st.ownerId === user.id ||
-        (Array.isArray(st.members) && st.members.some((m) => m.userId === user.id && m.active !== false))
+        (Array.isArray(st.members) &&
+          st.members.some((m) => m.userId === user.id && m.active !== false))
     );
 
     setSession({
       mode: 'authenticated',
+      authProvider: 'local',
       userId: user.id,
       activeStoreId: ownedOrJoined[0]?.id || null,
       loggedInAt: new Date().toISOString(),
     });
-    appendAudit('user_signin', 'profile', user.id, {}, cleanEmail);
+    appendAudit('user_signin_local', 'profile', user.id, {}, cleanEmail);
 
-    return {
-      success: true,
-      user,
-      needsOnboarding: ownedOrJoined.length === 0,
-    };
+    return { success: true, user, needsOnboarding: ownedOrJoined.length === 0 };
   };
 
   const signInWithGoogle = async () => {
@@ -300,7 +442,7 @@ export function AuthProvider({ children }) {
     if (!supabase) {
       return {
         success: false,
-        error: 'ยังไม่ได้ตั้งค่า Google OAuth บน Supabase กรุณาสมัครด้วยอีเมลก่อน หรือตั้งค่าในหน้าเชื่อมต่อคลาวด์',
+        error: 'ยังไม่ได้ตั้งค่า Google OAuth บน Supabase กรุณาสมัครด้วยอีเมลก่อน',
       };
     }
     try {
@@ -330,10 +472,19 @@ export function AuthProvider({ children }) {
     if (!newPassword || newPassword.length < 8) {
       return { success: false, error: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร' };
     }
-    const ok = await verifySecret(currentPassword, currentUser.passwordHash, `pw_${currentUser.email}`);
-    if (!ok) {
-      return { success: false, error: 'รหัสผ่านเดิมไม่ถูกต้อง' };
+
+    if (currentUser.authProvider === 'supabase') {
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { error } = await supabase.auth.updateUser({ password: newPassword });
+        if (error) return { success: false, error: error.message };
+        return { success: true };
+      }
     }
+
+    const ok = await verifySecret(currentPassword, currentUser.passwordHash, `pw_${currentUser.email}`);
+    if (!ok) return { success: false, error: 'รหัสผ่านเดิมไม่ถูกต้อง' };
+
     const nextHash = await hashSecret(newPassword, `pw_${currentUser.email}`);
     setUsers((prev) =>
       prev.map((u) => (u.id === currentUser.id ? { ...u, passwordHash: nextHash } : u))
@@ -352,7 +503,7 @@ export function AuthProvider({ children }) {
         });
         return {
           success: true,
-          message: 'หากอีเมลนี้มีอยู่ในระบบ ลิงก์ตั้งรหัสผ่านใหม่ถูกส่งไปแล้ว',
+          message: 'หากอีเมลนี้ลงทะเบียนบนระบบคลาวด์ไว้ ลิงก์ตั้งรหัสผ่านใหม่ถูกส่งไปแล้ว',
         };
       } catch {
         // fall through
@@ -360,16 +511,17 @@ export function AuthProvider({ children }) {
     }
     return {
       success: true,
-      message: 'โหมดใช้งานในเครื่องยังไม่ได้เชื่อม Email Server กรุณาติดต่อผู้ดูแลระบบหรือตั้งค่า Supabase Auth เพื่อส่งอีเมลรีเซ็ตจริง',
+      message: 'โหมดใช้งานในเครื่องยังไม่ได้เชื่อมระบบส่งอีเมล กรุณาเชื่อมต่อ Supabase Auth ในหน้าตั้งค่าคลาวด์',
     };
   };
 
   // --------------------------------------------------------------------------
-  // Demo Mode & Store Creation (Onboarding)
+  // Demo Mode & Store Creation (Cloud-Backed when Supabase Authenticated)
   // --------------------------------------------------------------------------
   const enterDemoMode = (role = ROLES.STORE_OWNER) => {
     setSession({
       mode: 'demo',
+      authProvider: 'demo',
       userId: 'demo_user',
       activeStoreId: 'store_demo',
       demoRole: role,
@@ -382,7 +534,7 @@ export function AuthProvider({ children }) {
     setSession((prev) => ({ ...prev, demoRole: normalizeRole(role) }));
   };
 
-  const createStore = ({
+  const createStore = async ({
     name,
     storeType = 'grocery',
     setupMethod = 'starter_pack',
@@ -392,19 +544,36 @@ export function AuthProvider({ children }) {
       return { success: false, error: 'กรุณาเข้าสู่ระบบก่อนสร้างร้านค้า' };
     }
     const cleanName = String(name || '').trim();
-    if (!cleanName) {
-      return { success: false, error: 'กรุณาตั้งชื่อร้านค้า' };
+    if (!cleanName) return { success: false, error: 'กรุณาตั้งชื่อร้านค้า' };
+
+    const slug = slugifyStoreName(cleanName);
+    let newStoreId = importLegacy
+      ? 'store_legacy'
+      : 'store_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    let cloudBacked = false;
+
+    if (currentUser.authProvider === 'supabase' && !importLegacy) {
+      const cloudRes = await createCloudStore({
+        userId: currentUser.id,
+        name: cleanName,
+        slug,
+        storeType,
+      });
+      if (cloudRes.ok && cloudRes.store?.id) {
+        newStoreId = cloudRes.store.id;
+        cloudBacked = true;
+      }
     }
 
-    const newStoreId = importLegacy ? 'store_legacy' : 'store_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     const newStore = {
       id: newStoreId,
       ownerId: currentUser.id,
       name: cleanName,
-      slug: slugifyStoreName(cleanName),
+      slug,
       storeType,
       setupMethod,
       isDemo: false,
+      cloudBacked,
       onlineStoreEnabled: false,
       lineId: '',
       openHours: '06:00 - 21:00',
@@ -435,11 +604,8 @@ export function AuthProvider({ children }) {
     };
 
     setStores((prev) => [...prev.filter((s) => s.id !== newStoreId), newStore]);
-    setSession((prev) => ({
-      ...prev,
-      activeStoreId: newStoreId,
-    }));
-    appendAudit('store_created', 'store', newStoreId, { storeType, setupMethod }, currentUser.email);
+    setSession((prev) => ({ ...prev, activeStoreId: newStoreId }));
+    appendAudit('store_created', 'store', newStoreId, { storeType, cloudBacked }, currentUser.email);
 
     return { success: true, store: newStore };
   };
@@ -452,7 +618,6 @@ export function AuthProvider({ children }) {
 
   const updateStoreMeta = (storeId, patch) => {
     if (!storeId || storeId === 'store_demo') return false;
-    // Security: Verify caller belongs to this store
     if (!userStores.some((s) => s.id === storeId)) return false;
     setStores((prev) =>
       prev.map((s) => (s.id === storeId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
@@ -469,7 +634,7 @@ export function AuthProvider({ children }) {
     if ((target.branches?.length || 1) >= planInfo.plan.maxBranches) {
       return {
         success: false,
-        error: `แพ็กเกจ ${planInfo.plan.nameTh} รองรับสูงสุด ${planInfo.plan.maxBranches} สาขา`,
+        error: `แพ็กเกจ${planInfo.plan.nameTh} รองรับสูงสุด ${planInfo.plan.maxBranches} สาขา`,
       };
     }
     const nextBranch = {
@@ -573,8 +738,13 @@ export function AuthProvider({ children }) {
     return true;
   };
 
+  // STRICTLY DEV/STAGING ONLY: Never executable or bundled in Production!
   const seedQaAccounts = async () => {
-    const { users: qaUsers, stores: qaStores } = await buildQaSeedRecords();
+    if (!ALLOW_QA_ACCOUNTS) {
+      return { success: false, error: 'บัญชีทดสอบปิดใช้งานในสภาพแวดล้อมจริง (Production)' };
+    }
+    const mod = await import('../data/qaAccounts');
+    const { users: qaUsers, stores: qaStores } = await mod.buildQaSeedRecords();
     setUsers((prev) => {
       const qaEmails = new Set(qaUsers.map((u) => u.email));
       return [...prev.filter((u) => !qaEmails.has(u.email)), ...qaUsers];
@@ -587,7 +757,6 @@ export function AuthProvider({ children }) {
     return { success: true, count: qaUsers.length };
   };
 
-  // Public lookup for Online Storefront (/shop/:slug) — ONLY exposes safe public fields!
   const getPublicStoreBySlug = useCallback(
     (slug) => {
       const clean = String(slug || '').trim().toLowerCase();
@@ -598,8 +767,8 @@ export function AuthProvider({ children }) {
           slug: 'demo-shop',
           tagline: 'ของสด ของชำ ครบทุกวัน',
           openHours: '06:00 - 21:00',
-          phone: '081-987-6543',
-          lineId: '@paruay-demo',
+          phone: '',
+          lineId: '',
           onlineStoreEnabled: true,
           isDemo: true,
         };
@@ -621,7 +790,6 @@ export function AuthProvider({ children }) {
     [stores]
   );
 
-  // Aggregate platform stats for Super Admin (Least Privilege: counts only, NO private sales/costs!)
   const getPlatformSummary = useCallback(() => {
     const freeCount = stores.filter((s) => (s.subscription?.planCode || 'free') === 'free').length;
     const proCount = stores.filter((s) => s.subscription?.planCode === 'pro').length;
@@ -632,15 +800,17 @@ export function AuthProvider({ children }) {
       freeCount,
       proCount,
       bizCount,
-      actualMrrBaht: 0, // Honest: payment gateway not connected yet
+      actualMrrBaht: 0,
+      dataScope: authMode === 'cloud_supabase' ? 'คลาวด์ + เครื่องนี้' : 'เฉพาะข้อมูลในเบราว์เซอร์นี้',
     };
-  }, [users, stores]);
+  }, [users, stores, authMode]);
 
   return (
     <AuthContext.Provider
       value={{
         session,
         currentUser,
+        authMode,
         userStores,
         activeStore,
         activeRole,

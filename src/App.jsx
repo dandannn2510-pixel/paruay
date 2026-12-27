@@ -404,12 +404,12 @@ export default function App() {
               style={{ width: 'auto' }}
               value={userRole}
               onChange={(e) => setUserRole(e.target.value)}
-              aria-label="ทดลองสลับบทบาทในร้านตัวอย่าง"
+              aria-label="ลองใช้ในมุมมองพนักงาน"
             >
-              <option value={ROLES.STORE_OWNER}>ทดลอง: เจ้าของร้าน</option>
-              <option value={ROLES.STORE_MANAGER}>ทดลอง: ผู้จัดการ</option>
-              <option value={ROLES.CASHIER}>ทดลอง: พนักงานขาย</option>
-              <option value={ROLES.STOCK_STAFF}>ทดลอง: พนักงานสต็อก</option>
+              <option value={ROLES.STORE_OWNER}>มุมมอง: เจ้าของร้าน</option>
+              <option value={ROLES.STORE_MANAGER}>มุมมอง: ผู้จัดการ</option>
+              <option value={ROLES.CASHIER}>มุมมอง: พนักงานขาย</option>
+              <option value={ROLES.STOCK_STAFF}>มุมมอง: พนักงานสต็อก</option>
             </select>
           )}
 

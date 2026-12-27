@@ -386,7 +386,7 @@ export function LandingView({
         <section id="pricing" className="landing-section landing-section-alt">
           <div className="landing-container">
             <div className="landing-section-head">
-              <h2>แพ็กเกจและราคาเริ่มต้นสำหรับทดลองตลาด</h2>
+              <h2>เลือกแพ็กเกจที่เหมาะกับร้านคุณ</h2>
               <p>เริ่มใช้งานฟรีได้ทันที ไม่มีข้อผูกมัด และส่งออกข้อมูลร้านของคุณได้ตลอดเวลา</p>
             </div>
 
@@ -477,7 +477,7 @@ export function LandingView({
               </div>
             </div>
             <p className="text-xs text-muted mt-2">
-              ติดต่อทีมงาน: support@paruay-pos.example (ช่วงทดสอบระบบ — โปรดกำหนดอีเมลและช่องทาง LINE OA จริงก่อนเปิดใช้งานเชิงพาณิชย์)
+              ช่องทางติดต่อและแจ้งปัญหา: ใช้งานผ่านเมนู "ศูนย์ช่วยเหลือ" ในระบบ
             </p>
           </div>
 
@@ -490,9 +490,9 @@ export function LandingView({
 
           <div className="footer-links-col">
             <h4>กฎหมายและความเป็นส่วนตัว</h4>
-            <button type="button" onClick={() => setLegalModal('privacy')}>นโยบายความเป็นส่วนตัว (ฉบับร่าง)</button>
-            <button type="button" onClick={() => setLegalModal('terms')}>ข้อตกลงการใช้งาน (ฉบับร่าง)</button>
-            <button type="button" onClick={() => setLegalModal('cookie')}>ประกาศการใช้งานคุกกี้และข้อมูลในเครื่อง</button>
+            <button type="button" onClick={() => setLegalModal('privacy')}>นโยบายความเป็นส่วนตัว</button>
+            <button type="button" onClick={() => setLegalModal('terms')}>ข้อตกลงการใช้งาน</button>
+            <button type="button" onClick={() => setLegalModal('cookie')}>การใช้งานคุกกี้และข้อมูลในเครื่อง</button>
           </div>
         </div>
       </footer>

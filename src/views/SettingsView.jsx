@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Store,
   QrCode,
@@ -46,6 +46,7 @@ export function SettingsView() {
   const {
     activeStore,
     currentUser,
+    authMode,
     isDemoMode,
     effectivePlanInfo,
     plansCatalog,
@@ -57,10 +58,17 @@ export function SettingsView() {
     deleteCurrentAccount,
   } = useAuth();
 
-  const [shopName, setShopName] = useState(settings.shopName || activeStore?.name || 'พารวย');
+  const [shopName, setShopName] = useState(activeStore?.name || settings.shopName || 'พารวย');
   const [shopTagline, setShopTagline] = useState(settings.shopTagline || '');
   const [shopPhone, setShopPhone] = useState(settings.shopPhone || '');
   const [lineId, setLineId] = useState(activeStore?.lineId || '');
+
+  useEffect(() => {
+    setShopName(activeStore?.name || settings.shopName || 'พารวย');
+    setShopTagline(settings.shopTagline || '');
+    setShopPhone(settings.shopPhone || '');
+    setLineId(activeStore?.lineId || '');
+  }, [activeStore?.id, activeStore?.name, activeStore?.lineId, settings.shopName, settings.shopTagline, settings.shopPhone]);
   const [permanentQrImage, setPermanentQrImage] = useState(settings.permanentQrImage || '/qr-promptpay.png');
   const [newPinInput, setNewPinInput] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled ?? true);
@@ -327,13 +335,23 @@ export function SettingsView() {
             <Shield size={18} className="text-primary" />
             <span>ความปลอดภัยและการขาย</span>
           </h3>
+          {!isDemoMode && !settings.adminPinHash && (
+            <div className="inline-alert inline-alert-warning mb-3">
+              <AlertCircle size={16} />
+              <span>ยังไม่ได้ตั้งรหัส PIN เจ้าของร้าน (ระบบไม่ใช้ 1234 อัตโนมัติสำหรับร้านจริง) กรุณาตั้งรหัส 4–6 หลักด้านล่าง</span>
+            </div>
+          )}
           <div className="form-group">
-            <label className="form-label">ตั้งรหัส PIN เจ้าของร้านใหม่ (4-6 หลัก — เก็บแบบเข้ารหัส SHA-256)</label>
+            <label className="form-label">
+              {settings.adminPinHash
+                ? 'เปลี่ยนรหัส PIN เจ้าของร้าน (4-6 หลัก — เข้ารหัส PBKDF2-SHA256)'
+                : 'ตั้งรหัส PIN เจ้าของร้าน (4-6 หลัก — เข้ารหัส PBKDF2-SHA256)'}
+            </label>
             <input
               type="password"
               maxLength={6}
               className="form-control font-mono"
-              placeholder="เว้นว่างหากไม่ต้องการเปลี่ยน"
+              placeholder={settings.adminPinHash ? 'เว้นว่างหากไม่ต้องการเปลี่ยน' : 'กรอกตัวเลข 4-6 หลัก'}
               value={newPinInput}
               onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
             />
@@ -362,7 +380,7 @@ export function SettingsView() {
             <input
               type="password"
               className="form-control font-mono text-xs flex-1"
-              placeholder="AIzaSy... (ไม่บังคับ)"
+              placeholder="วาง Gemini API Key ของคุณ (ไม่บังคับ)"
               value={geminiKey}
               onChange={(e) => setGeminiKey(e.target.value)}
             />
@@ -375,18 +393,24 @@ export function SettingsView() {
 
         {/* 5. Database & Offline Sync */}
         <div className="pos-card-box">
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
             <h3 className="card-box-title mb-0">
               <Cloud size={18} className="text-primary" />
-              <span>ฐานข้อมูล Local-First & คลาวด์</span>
+              <span>ฐานข้อมูลและการซิงก์ข้ามเครื่อง</span>
             </h3>
-            <span className={`status-pill ${isCloudConnected ? 'status-normal' : 'status-low'}`}>
-              {isCloudConnected ? `คลาวด์ (${cloudSyncStatus})` : 'IndexedDB ในเครื่อง'}
+            <span className={`status-pill ${authMode === 'cloud_supabase' && isCloudConnected ? 'status-normal' : 'status-low'}`}>
+              {authMode === 'demo'
+                ? 'ร้านตัวอย่าง (ในเครื่อง)'
+                : authMode === 'cloud_supabase' && isCloudConnected
+                ? `คลาวด์ Supabase (${cloudSyncStatus})`
+                : 'เฉพาะเบราว์เซอร์นี้ (ยังไม่ซิงก์ข้ามเครื่อง)'}
             </span>
           </div>
           <p className="text-xs text-muted mb-3">
-            ข้อมูลหลักเก็บใน IndexedDB ในเครื่อง (ขายได้แม้ออฟไลน์และไม่หลับ) และมี <code>/api/keepalive</code> ป้องกัน Supabase Free Tier หยุดทำงานอัตโนมัติ
-            คิวรอซิงก์ปัจจุบัน: <strong>{pendingSyncCount} รายการ</strong>
+            {authMode === 'cloud_supabase' && isCloudConnected
+              ? 'บัญชีนี้เชื่อมต่อฐานข้อมูลคลาวด์ Supabase แล้ว สามารถเข้าใช้งานร้านเดียวกันจากเครื่องอื่นได้ และยังขายออฟไลน์ด้วย IndexedDB ได้เมื่อเน็ตหลุด'
+              : 'ตอนนี้ข้อมูลเก็บใน IndexedDB ของเบราว์เซอร์นี้เท่านั้น (ขายออฟไลน์ได้ แต่ยังไม่ซิงก์ไปเครื่องอื่นจนกว่าจะเชื่อมต่อ Supabase และเข้าสู่ระบบบัญชีคลาวด์)'}
+            {' '}คิวรอซิงก์ปัจจุบัน: <strong>{pendingSyncCount} รายการ</strong>
           </p>
           <div className="form-group">
             <label className="form-label">Supabase Project URL</label>

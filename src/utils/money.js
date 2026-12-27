@@ -120,23 +120,39 @@ export function toBaseUnitQty(qtySold, conversionRate = 1) {
 }
 
 /**
- * Format stock quantity cleanly in base unit + optional pack breakdown.
+ * Return clean, non-redundant stock breakdown for UI display.
+ * Example: 105 bottles with pack 'แพ็ก 12 ขวด' (rate=12) ->
+ *   { primary: 'เหลือ 105 ขวด', breakdown: '8 แพ็ก + 9 ขวด' }
  */
-export function formatStockWithPacks(stockBase, baseUnit = 'ชิ้น', packUnit = null, conversionRate = 1) {
+export function formatStockBreakdown(stockBase, baseUnit = 'ชิ้น', packUnit = null, conversionRate = 1) {
   const qty = Number(stockBase) || 0;
+  const numStr = qty % 1 !== 0 ? qty.toFixed(3) : String(qty);
+  const primary = `เหลือ ${numStr} ${baseUnit}`;
+
   if (!packUnit || !conversionRate || conversionRate <= 1) {
-    const numStr = qty % 1 !== 0 ? qty.toFixed(3) : String(qty);
-    return `${numStr} ${baseUnit}`;
+    return { primary, breakdown: '' };
   }
+
+  // Strip embedded count/unit like "แพ็ก 12 ขวด" -> "แพ็ก" so it never reads "8 แพ็ก 12 ขวด 9 ขวด"
+  const shortPackLabel = String(packUnit).trim().split(/\s+/)[0] || 'แพ็ก';
   const wholePacks = Math.floor(qty / conversionRate);
   const remainder = Number((qty - wholePacks * conversionRate).toFixed(3));
+
   if (wholePacks <= 0) {
-    return `${remainder} ${baseUnit}`;
+    return { primary, breakdown: '' };
   }
   if (remainder === 0) {
-    return `${wholePacks} ${packUnit} (${qty} ${baseUnit})`;
+    return { primary, breakdown: `${wholePacks} ${shortPackLabel}` };
   }
-  return `${wholePacks} ${packUnit} ${remainder} ${baseUnit} (${qty} ${baseUnit})`;
+  return { primary, breakdown: `${wholePacks} ${shortPackLabel} + ${remainder} ${baseUnit}` };
+}
+
+/**
+ * Single-line concise stock formatter (backward compatible).
+ */
+export function formatStockWithPacks(stockBase, baseUnit = 'ชิ้น', packUnit = null, conversionRate = 1) {
+  const { primary, breakdown } = formatStockBreakdown(stockBase, baseUnit, packUnit, conversionRate);
+  return breakdown ? `${primary} (${breakdown})` : primary;
 }
 
 /**

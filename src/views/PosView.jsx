@@ -31,9 +31,10 @@ import { EasyAddProductModal } from '../components/EasyAddProductModal';
 import { TwoShotAddProductModal } from '../components/TwoShotAddProductModal';
 import { QuickPriceModal } from '../components/QuickPriceModal';
 import { ReceiptModal } from '../components/ReceiptModal';
+import { BulkScanModal } from '../components/BulkScanModal';
 import { getProductPhotoUrl, handleImageFallback } from '../utils/imageUtils';
 import { playErrorBuzz, playClickSound, playCashRegisterChime } from '../utils/sound';
-import { bahtToSatang, formatSatang, formatStockWithPacks } from '../utils/money';
+import { bahtToSatang, formatSatang, formatStockBreakdown } from '../utils/money';
 import {
   getOrCreatePairCode,
   generateNewPairCode,
@@ -46,6 +47,7 @@ export function PosView({ onOpenMenu }) {
     categories,
     cart,
     parkedBills,
+    incompleteQueue,
     addToCart,
     updateCartItemQty,
     removeFromCart,
@@ -70,6 +72,7 @@ export function PosView({ onOpenMenu }) {
   const [isParkedModalOpen, setIsParkedModalOpen] = useState(false);
   const [isEasyAddOpen, setIsEasyAddOpen] = useState(false);
   const [isTwoShotOpen, setIsTwoShotOpen] = useState(false);
+  const [isBulkScanOpen, setIsBulkScanOpen] = useState(false);
   const [editingPriceProduct, setEditingPriceProduct] = useState(null);
   const [receiptSale, setReceiptSale] = useState(null);
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(null);
@@ -88,8 +91,12 @@ export function PosView({ onOpenMenu }) {
     (sum, item) => sum + (item?.subtotalSatang ?? bahtToSatang(item?.subtotal || 0)),
     0
   );
-  const cartTotalItems = cart.reduce(
+  const cartTotalUnits = cart.reduce(
     (sum, item) => sum + (item?.isWeighted ? 1 : Number(item?.qty) || 1),
+    0
+  );
+  const cartTotalBaseStock = cart.reduce(
+    (sum, item) => sum + (item?.isWeighted ? 0 : Number(item?.qtyBaseDeducted ?? item?.qty ?? 1)),
     0
   );
 
@@ -144,8 +151,11 @@ export function PosView({ onOpenMenu }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cart.length, parkBill]);
 
-  // Remote Scanner Host Bridge
+  // Remote Scanner Host Bridge — opt-in only when user opens Remote Scanner Pair Modal or is actively paired
   useEffect(() => {
+    if (!isRemotePairModalOpen && !remoteClientStatus.connected) {
+      return undefined;
+    }
     const host = createScannerHost({
       pairCode,
       onClientStatusChange: (status) => setRemoteClientStatus(status),
@@ -166,7 +176,7 @@ export function PosView({ onOpenMenu }) {
         return {
           productName: matched?.name || 'รับรหัสแล้ว',
           price: matched?.sellPrice || 0,
-          cartCount: cartTotalItems + 1,
+          cartCount: cartTotalUnits + 1,
         };
       },
     });
@@ -177,7 +187,7 @@ export function PosView({ onOpenMenu }) {
         hostServiceRef.current = null;
       }
     };
-  }, [pairCode, products, cartTotalItems, handleBarcodeScanned]);
+  }, [isRemotePairModalOpen, remoteClientStatus.connected, pairCode, products, cartTotalUnits, handleBarcodeScanned]);
 
   useHardwareScanner((code) => handleBarcodeScanned(code));
 
@@ -299,6 +309,18 @@ export function PosView({ onOpenMenu }) {
               <span className="btn-text-responsive">เพิ่มสินค้า</span>
             </button>
 
+            <button
+              type="button"
+              className="btn btn-secondary btn-pos-tool"
+              onClick={() => setIsBulkScanOpen(true)}
+              title="สแกนเพิ่มสินค้าต่อเนื่องหลายรายการ"
+            >
+              <Barcode size={17} />
+              <span className="btn-text-responsive">
+                สแกนเพิ่มต่อเนื่อง{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}
+              </span>
+            </button>
+
             <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsTwoShotOpen(true)} title="ถ่ายรูปฉลากและบาร์โค้ด">
               <Sparkles size={17} />
               <span className="btn-text-responsive">ถ่าย 2 รูป</span>
@@ -416,9 +438,22 @@ export function PosView({ onOpenMenu }) {
                         </button>
                       </div>
 
-                      <span className="prod-stock-hint tabular-nums">
-                        เหลือ {formatStockWithPacks(p.stock, p.baseUnit || p.unit, firstPack?.unitName, firstPack?.conversionRate)}
-                      </span>
+                      {(() => {
+                        const sb = formatStockBreakdown(
+                          p.stock,
+                          p.baseUnit || p.unit,
+                          firstPack?.unitName,
+                          firstPack?.conversionRate
+                        );
+                        return (
+                          <div className="prod-stock-hint tabular-nums">
+                            <span className="block">{sb.primary}</span>
+                            {sb.breakdown && (
+                              <span className="block text-xs text-muted">{sb.breakdown}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {firstPack && (
                         <button
@@ -447,7 +482,14 @@ export function PosView({ onOpenMenu }) {
         <div className="cart-header">
           <div className="cart-header-title">
             <ShoppingCart size={18} className="text-primary" />
-            <h3>รายการในบิล ({cartTotalItems})</h3>
+            <div>
+              <h3>รายการในบิล ({cart.length} รายการ)</h3>
+              {cart.length > 0 && (
+                <span className="block text-xs text-muted tabular-nums">
+                  {cartTotalUnits} หน่วยขาย{cartTotalBaseStock > 0 ? ` · ตัดสต็อก ${cartTotalBaseStock} หน่วย` : ''}
+                </span>
+              )}
+            </div>
           </div>
           <div className="cart-header-actions">
             {cart.length > 0 && (
@@ -590,6 +632,7 @@ export function PosView({ onOpenMenu }) {
         recentRemoteScans={recentRemoteScans}
       />
       <ReceiptModal sale={receiptSale} isOpen={Boolean(receiptSale)} onClose={() => setReceiptSale(null)} />
+      <BulkScanModal isOpen={isBulkScanOpen} onClose={() => setIsBulkScanOpen(false)} />
     </div>
   );
 }

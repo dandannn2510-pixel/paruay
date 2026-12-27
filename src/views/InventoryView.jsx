@@ -18,11 +18,13 @@ import {
   EyeOff,
   CheckCircle2,
   X,
+  ScanBarcode,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BarcodeStickerModal } from '../components/BarcodeStickerModal';
 import { EasyAddProductModal } from '../components/EasyAddProductModal';
 import { TwoShotAddProductModal } from '../components/TwoShotAddProductModal';
+import { BulkScanModal } from '../components/BulkScanModal';
 import { QuickPriceModal } from '../components/QuickPriceModal';
 import { ProductEditModal } from '../components/ProductEditModal';
 import { ProductThumbnail } from '../components/ProductThumbnail';
@@ -35,6 +37,7 @@ export function InventoryView({ onNavigate }) {
     products,
     categories,
     stockMovements,
+    incompleteQueue,
     adjustStock,
     toggleProductActive,
   } = useStore();
@@ -45,6 +48,7 @@ export function InventoryView({ onNavigate }) {
   const [viewMode, setViewMode] = useState('card');
   const [isEasyAddOpen, setIsEasyAddOpen] = useState(false);
   const [isTwoShotOpen, setIsTwoShotOpen] = useState(false);
+  const [isBulkScanOpen, setIsBulkScanOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [stickerProduct, setStickerProduct] = useState(null);
   const [editingPriceProduct, setEditingPriceProduct] = useState(null);
@@ -122,6 +126,17 @@ export function InventoryView({ onNavigate }) {
           <button type="button" className="btn btn-secondary" onClick={() => onNavigate('restock')}>
             <Plus size={16} />
             <span>รับของเข้า</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              playClickSound();
+              setIsBulkScanOpen(true);
+            }}
+          >
+            <ScanBarcode size={16} />
+            <span>สแกนเพิ่มรัวๆ{incompleteQueue?.length > 0 ? ` (${incompleteQueue.length})` : ''}</span>
           </button>
           <button
             type="button"
@@ -489,6 +504,7 @@ export function InventoryView({ onNavigate }) {
       <BarcodeStickerModal product={stickerProduct} isOpen={Boolean(stickerProduct)} onClose={() => setStickerProduct(null)} />
       <EasyAddProductModal isOpen={isEasyAddOpen} onClose={() => setIsEasyAddOpen(false)} onOpenTwoShot={() => setIsTwoShotOpen(true)} />
       <TwoShotAddProductModal isOpen={isTwoShotOpen} onClose={() => setIsTwoShotOpen(false)} />
+      <BulkScanModal isOpen={isBulkScanOpen} onClose={() => setIsBulkScanOpen(false)} />
       <ConfirmDeleteModal
         isOpen={Boolean(deleteConfirmProduct)}
         product={deleteConfirmProduct}

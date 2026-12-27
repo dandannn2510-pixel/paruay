@@ -30,6 +30,7 @@ import {
   calcWeightFromBudget,
   calcChangeSatang,
   getBangkokDateKey,
+  formatStockBreakdown,
 } from '../src/utils/money.js';
 import {
   calculateGtinCheckDigit,
@@ -38,6 +39,8 @@ import {
   isValidEan13,
 } from '../src/utils/barcode.js';
 import { hashSecret, verifySecret } from '../src/utils/crypto.js';
+import { ALLOW_QA_ACCOUNTS, APP_ENV } from '../src/utils/env.js';
+import { OPEN_FOOD_FACTS_THAILAND, OFF_THAILAND_META } from '../src/data/openFoodFactsThailand.js';
 import {
   buildCartItem,
   executeCheckout,
@@ -62,6 +65,7 @@ import {
   autoGuessColumnMapping,
   validateImportRows,
   submitCommunityProduct,
+  getProductHubStats,
 } from '../src/services/productHub.js';
 import {
   computeStoreFinancials,
@@ -423,4 +427,52 @@ test('TC-20: Subscription expiry downgrades features to FREE without losing data
   assert.equal(hasFeatureFlag(expiredSub, 'exportData'), true);
   assert.equal(hasFeatureFlag(expiredSub, 'pos'), true);
   assert.equal(hasFeatureFlag(expiredSub, 'multiBranch'), false);
+});
+
+test('TC-21: OWASP PBKDF2-HMAC-SHA256 uses random per-secret salts and verifies accurately', async () => {
+  const h1 = await hashSecret('StrongPass123!', 'owner@shop.th');
+  const h2 = await hashSecret('StrongPass123!', 'owner@shop.th');
+  assert.ok(h1.startsWith('pbkdf2_sha256$120000$'));
+  assert.notEqual(h1, h2); // Random salt must differ every call
+  assert.equal(await verifySecret('StrongPass123!', h1, 'owner@shop.th'), true);
+  assert.equal(await verifySecret('WrongPass!', h1, 'owner@shop.th'), false);
+});
+
+test('TC-22: formatStockBreakdown renders clean two-line stock without redundant pack count', () => {
+  const res = formatStockBreakdown(105, 'ขวด', 'แพ็ก 12 ขวด', 12);
+  assert.equal(res.primary, 'เหลือ 105 ขวด');
+  assert.equal(res.breakdown, '8 แพ็ก + 9 ขวด');
+});
+
+test('TC-23: Open Food Facts Thailand dataset has 100% valid global GTINs & honest Product Hub stats', async () => {
+  assert.ok(OPEN_FOOD_FACTS_THAILAND.length >= 200, 'Expected real Thailand Open Food Facts dataset');
+  assert.equal(OFF_THAILAND_META.license, 'ODbL 1.0');
+  assert.equal(OFF_THAILAND_META.shareAlike, true);
+
+  for (const item of OPEN_FOOD_FACTS_THAILAND) {
+    const chk = inspectBarcode(item.gtin);
+    assert.equal(chk.valid, true, `Invalid GTIN in Open Food Facts dataset: ${item.gtin}`);
+    assert.equal(chk.isInStore, false, `In-store prefix 20 must not be in global dataset: ${item.gtin}`);
+    assert.equal(item.dataSource, 'open_food_facts');
+    assert.equal(item.license, 'ODbL 1.0');
+  }
+
+  // Honest stats: starter templates (40) & local 20... (10) are NOT counted as verifiedGlobalCount
+  const stats = getProductHubStats();
+  assert.equal(stats.starterTemplateCount, 40);
+  assert.equal(stats.localBarcodeTemplateCount, 10);
+  assert.equal(stats.verifiedGlobalCount, 0);
+  assert.equal(stats.validGlobalGtinCount, OPEN_FOOD_FACTS_THAILAND.length);
+
+  // Offline waterfall lookup hits real Open Food Facts Thailand barcode immediately without network
+  const sampleGtin = OPEN_FOOD_FACTS_THAILAND[0].gtin;
+  const hit = await lookupBarcodeWaterfall(sampleGtin, [], { allowExternalApi: false });
+  assert.equal(hit.found, true);
+  assert.equal(hit.source, 'open_food_facts_snapshot');
+  assert.equal(hit.globalProduct.gtin, sampleGtin);
+});
+
+test('TC-24: Production env gating disables QA accounts by default outside Vite DEV', () => {
+  assert.equal(ALLOW_QA_ACCOUNTS, false);
+  assert.equal(APP_ENV, 'production');
 });
