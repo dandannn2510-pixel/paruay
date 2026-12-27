@@ -57,19 +57,28 @@ export async function fetchUserCloudStores(userId) {
   const supabase = getSupabaseClient();
   if (!supabase || !userId) return { ok: false, stores: [], reason: 'no_session' };
 
-  const { data: memberships, error: memErr } = await supabase
-    .from('store_members')
-    .select('store_id, role_code, active, stores(*)')
-    .eq('user_id', userId)
-    .eq('active', true);
+  const [memRes, ownedRes] = await Promise.all([
+    supabase
+      .from('store_members')
+      .select('store_id, role_code, active, stores(*)')
+      .eq('user_id', userId)
+      .eq('active', true),
+    supabase
+      .from('stores')
+      .select('*')
+      .eq('owner_id', userId)
+      .order('created_at', { ascending: true }),
+  ]);
 
-  if (memErr) {
-    return { ok: false, stores: [], reason: memErr.message };
+  if (memRes.error && ownedRes.error) {
+    return { ok: false, stores: [], reason: memRes.error.message || ownedRes.error.message };
   }
 
-  const stores = (memberships || [])
-    .filter((m) => m.stores)
-    .map((m) => ({
+  const byId = new Map();
+
+  for (const m of memRes.data || []) {
+    if (!m.stores) continue;
+    byId.set(m.stores.id, {
       id: m.stores.id,
       ownerId: m.stores.owner_id,
       name: m.stores.name,
@@ -87,18 +96,57 @@ export async function fetchUserCloudStores(userId) {
       branches: [{ id: 'branch_main_' + m.stores.id, name: 'สาขาหลัก', code: 'MAIN', isPrimary: true }],
       subscription: { planCode: 'free', status: 'active' },
       createdAt: m.stores.created_at,
-    }));
+    });
+  }
 
-  return { ok: true, stores };
+  for (const s of ownedRes.data || []) {
+    if (byId.has(s.id)) continue;
+    byId.set(s.id, {
+      id: s.id,
+      ownerId: s.owner_id,
+      name: s.name,
+      slug: s.slug,
+      storeType: s.store_type || 'grocery',
+      tagline: s.tagline || '',
+      phone: s.phone || '',
+      address: s.address || '',
+      lineId: s.line_id || '',
+      openHours: s.open_hours || '06:00 - 21:00',
+      onlineStoreEnabled: Boolean(s.online_store_enabled),
+      isDemo: false,
+      cloudBacked: true,
+      members: [{ userId, role: 'store_owner', active: true }],
+      branches: [{ id: 'branch_main_' + s.id, name: 'สาขาหลัก', code: 'MAIN', isPrimary: true }],
+      subscription: { planCode: 'free', status: 'active' },
+      createdAt: s.created_at,
+    });
+  }
+
+  return { ok: true, stores: Array.from(byId.values()) };
 }
 
 /**
  * Create a new multi-tenant store in PostgreSQL + attach owner in store_members & default branch.
+ * Uses atomic `create_store_with_owner` RPC (Migration 002) with direct-insert fallback.
  */
-export async function createCloudStore({ userId, name, slug, storeType = 'grocery' }) {
+export async function createCloudStore({ userId, name, slug, storeType = 'grocery', email = '', fullName = '' }) {
   const supabase = getSupabaseClient();
   if (!supabase || !userId) return { ok: false, reason: 'no_session' };
 
+  // Prefer atomic RPC from Migration 002 (avoids RLS bootstrap chicken-and-egg)
+  const rpcRes = await supabase.rpc('create_store_with_owner', {
+    p_name: name,
+    p_slug: slug,
+    p_store_type: storeType,
+    p_email: email,
+    p_full_name: fullName,
+  });
+
+  if (!rpcRes.error && rpcRes.data?.id) {
+    return { ok: true, store: rpcRes.data };
+  }
+
+  // Fallback to sequential inserts (works once Migration 002 RLS policies are applied)
   const { data: storeRow, error: storeErr } = await supabase
     .from('stores')
     .insert({
@@ -111,7 +159,7 @@ export async function createCloudStore({ userId, name, slug, storeType = 'grocer
     .single();
 
   if (storeErr || !storeRow) {
-    return { ok: false, reason: storeErr?.message || 'สร้างร้านบนคลาวด์ไม่สำเร็จ' };
+    return { ok: false, reason: storeErr?.message || rpcRes.error?.message || 'สร้างร้านบนคลาวด์ไม่สำเร็จ' };
   }
 
   await supabase.from('store_members').insert({

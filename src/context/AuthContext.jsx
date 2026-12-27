@@ -183,14 +183,17 @@ export function AuthProvider({ children }) {
         }
 
         // ALWAYS establish authenticated session for signed-in Supabase users (0 stores -> Onboarding, >=1 store -> POS)
+        // Prefer cloud-backed UUID store over any local-only store ID so every device opens the exact same store!
         setSession((prev) => {
-          const validExistingStoreId =
-            prev?.userId === cloudUser.id && prev?.activeStoreId ? prev.activeStoreId : null;
+          const prevIsCloudUuid =
+            prev?.userId === cloudUser.id &&
+            prev?.activeStoreId &&
+            /^[0-9a-f-]{36}$/i.test(String(prev.activeStoreId));
           return {
             mode: 'authenticated',
             authProvider: 'supabase',
             userId: cloudUser.id,
-            activeStoreId: validExistingStoreId || firstCloudStoreId || null,
+            activeStoreId: prevIsCloudUuid ? prev.activeStoreId : firstCloudStoreId || prev?.activeStoreId || null,
             loggedInAt: new Date().toISOString(),
           };
         });
@@ -594,6 +597,8 @@ export function AuthProvider({ children }) {
         name: cleanName,
         slug,
         storeType,
+        email: currentUser.email,
+        fullName: currentUser.fullName,
       });
       if (cloudRes.ok && cloudRes.store?.id) {
         newStoreId = cloudRes.store.id;
