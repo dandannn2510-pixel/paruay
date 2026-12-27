@@ -642,16 +642,17 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
       {isChangingRoom && (
         <div className="modal-overlay" onClick={() => setIsChangingRoom(false)}>
           <div
-            className="modal-content mobile-room-modal animate-scale-up"
+            className="modal-content mobile-room-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <h4 className="font-bold text-base mb-1">กรอกรหัส PIN เชื่อมต่อ iPad</h4>
+            <h4 className="font-bold text-base mb-1">กรอกรหัสเชื่อมต่อหน้าจอขาย</h4>
             <p className="text-xs text-muted mb-3">
-              ดูรหัส PIN 4 ตัว ที่แสดงอยู่บนหน้าจอ iPad ของคุณ
+              กรอกรหัส 4 หลักที่แสดงอยู่บนเครื่องแคชเชียร์ของคุณ
             </p>
             <div className="form-group mb-3">
               <input
                 type="text"
+                inputMode="numeric"
                 pattern="[0-9]*"
                 maxLength={6}
                 className="form-control text-center font-mono text-2xl font-bold tracking-widest"

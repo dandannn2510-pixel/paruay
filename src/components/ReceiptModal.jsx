@@ -3,8 +3,12 @@ import { Printer, Copy, Check, X, Share2 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { playClickSound } from '../utils/sound';
 
-export function ReceiptModal({ sale, isOpen, onClose }) {
-  if (!isOpen || !sale) return null;
+export function ReceiptModal(props) {
+  if (!props.isOpen || !props.sale) return null;
+  return <ReceiptModalInner {...props} />;
+}
+
+function ReceiptModalInner({ sale, onClose }) {
 
   const { settings } = useStore();
   const [copied, setCopied] = React.useState(false);

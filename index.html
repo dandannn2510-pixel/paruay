@@ -2,13 +2,52 @@
 <html lang="th">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>พารวย - ร้านนี้ดี ค้าขาย ร่ำรวย (POS)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>พารวย (PARUAY) — โปรแกรมขายหน้าร้าน POS เช็กสต็อก รู้กำไรทุกวัน</title>
     <link rel="icon" type="image/png" href="/logo.png" />
-    <meta name="description" content="พารวย POS - ระบบร้านขายของชำและสต็อกอัจฉริยะ" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Prompt:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#C62828" />
+    <meta
+      name="description"
+      content="พารวย POS โปรแกรมขายหน้าร้านฟรีสำหรับร้านขายของชำ โชห่วย มินิมาร์ท และร้านของสด คิดเงิน สแกนบาร์โค้ด ขายของชั่งน้ำหนัก เช็กสต็อก ดูยอดขายและกำไร ใช้ได้ทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์"
+    />
+    <meta name="keywords" content="โปรแกรมขายหน้าร้านฟรี, POS ฟรี, โปรแกรมร้านขายของชำ, โปรแกรมคิดเงินร้านค้า, โปรแกรมสต็อกสินค้า, ระบบขายของผ่านมือถือ, สแกนบาร์โค้ดสินค้า, โปรแกรมขายของชั่งน้ำหนัก, คำนวณกำไรร้านค้า" />
+    <link rel="canonical" href="https://paruay-rosy.vercel.app/" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="th_TH" />
+    <meta property="og:site_name" content="พารวย (PARUAY)" />
+    <meta property="og:title" content="พารวย (PARUAY) — ขายของง่ายขึ้น รู้กำไรทุกวัน" />
+    <meta property="og:description" content="คิดเงิน เช็กสต็อก ดูยอดขาย ใช้ได้ทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์ สำหรับร้านค้าปลีกไทย" />
+    <meta property="og:url" content="https://paruay-rosy.vercel.app/" />
+    <meta property="og:image" content="https://paruay-rosy.vercel.app/logo.png" />
+
+    <!-- Typography: IBM Plex Sans Thai + Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Structured Data (Honest SoftwareApplication metadata, no fake ratings) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "PARUAY POS (พารวย)",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web, Android, iOS, Windows, macOS",
+        "inLanguage": "th",
+        "description": "ระบบขายหน้าร้านและจัดการสต็อกสำหรับร้านขายของชำ มินิมาร์ท ร้านของสด และร้านค้าปลีกในประเทศไทย",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "THB"
+        }
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

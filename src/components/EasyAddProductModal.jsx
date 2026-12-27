@@ -18,8 +18,12 @@ import { CameraScannerModal } from './CameraScannerModal';
 import { PRODUCT_IMAGE_PRESETS, FALLBACK_IMAGE_BY_CATEGORY } from '../data/productPresets';
 import { playClickSound, playCashRegisterChime, playScanBeep } from '../utils/sound';
 
-export function EasyAddProductModal({ isOpen, onClose, defaultBarcode = '', onOpenTwoShot }) {
-  if (!isOpen) return null;
+export function EasyAddProductModal(props) {
+  if (!props.isOpen) return null;
+  return <EasyAddProductModalInner {...props} />;
+}
+
+function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot }) {
 
   const { products, categories, addProduct } = useStore();
 

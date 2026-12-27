@@ -16,15 +16,18 @@ import {
 } from 'lucide-react';
 import { playClickSound } from '../utils/sound';
 
-export function RemoteScannerPairModal({
-  isOpen,
+export function RemoteScannerPairModal(props) {
+  if (!props.isOpen) return null;
+  return <RemoteScannerPairModalInner {...props} />;
+}
+
+function RemoteScannerPairModalInner({
   onClose,
   pairCode,
   onGenerateNewCode,
   clientStatus,
   recentRemoteScans = [],
 }) {
-  if (!isOpen) return null;
 
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);

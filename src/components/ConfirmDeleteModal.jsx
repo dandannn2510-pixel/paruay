@@ -15,14 +15,17 @@ import { useStore } from '../context/StoreContext';
 import { ProductThumbnail } from './ProductThumbnail';
 import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
 
-export function ConfirmDeleteModal({
+export function ConfirmDeleteModal(props) {
+  if (!props.isOpen || !props.product) return null;
+  return <ConfirmDeleteModalInner {...props} />;
+}
+
+function ConfirmDeleteModalInner({
   product,
-  isOpen,
   onClose,
   onDeleted,
   onToggledActive,
 }) {
-  if (!isOpen || !product) return null;
 
   const { deleteProduct, toggleProductActive, categories } = useStore();
   const [isDeleting, setIsDeleting] = useState(false);

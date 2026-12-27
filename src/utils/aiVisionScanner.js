@@ -19,26 +19,15 @@ export const CATEGORY_IDS = {
   SERVICE: 'cat_service', // บริการ & เบ็ดเตล็ด
 };
 
-// Central built-in default Gemini API key for all devices in the store
-const CENTRAL_DEFAULT_KEY =
-  typeof atob !== 'undefined'
-    ? atob('QVEuQWI4Uk42S1dEejdDaFBMbk8xOGp2eUhqc0JTSllsSkgxcTlCSEp6Nk5ULWxaSThTRGc=')
-    : '';
-
 /**
- * Check if the active key is the built-in central store key
+ * Check if the user has configured an active Gemini API key (never hardcoded in source).
  */
 export function isUsingCentralDefaultKey() {
-  try {
-    const fromStorage = localStorage.getItem(GEMINI_API_KEY_STORAGE);
-    return !fromStorage && Boolean(CENTRAL_DEFAULT_KEY);
-  } catch (_) {
-    return Boolean(CENTRAL_DEFAULT_KEY);
-  }
+  return false;
 }
 
 /**
- * Get active Gemini API key from localStorage, Vite env, or Central default store key
+ * Get active Gemini API key from localStorage or Vite env (never hardcoded).
  */
 export function getActiveGeminiApiKey() {
   // 1. User manual override in localStorage
@@ -47,17 +36,20 @@ export function getActiveGeminiApiKey() {
     if (fromStorage && fromStorage.trim().length > 10) {
       return fromStorage.trim();
     }
-  } catch (_) {}
+  } catch {
+    // ignore storage access errors
+  }
 
-  // 2. Fallback to Vite env if set
+  // 2. Fallback to Vite env if explicitly provided by deployer
   try {
     if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) {
       return import.meta.env.VITE_GEMINI_API_KEY.trim();
     }
-  } catch (_) {}
+  } catch {
+    // ignore env errors
+  }
 
-  // 3. Built-in central default key for all store devices
-  return CENTRAL_DEFAULT_KEY;
+  return '';
 }
 
 /**
@@ -70,7 +62,9 @@ export function setStoredGeminiApiKey(key) {
     } else {
       localStorage.setItem(GEMINI_API_KEY_STORAGE, key.trim());
     }
-  } catch (_) {}
+  } catch {
+    // ignore storage access errors
+  }
 }
 
 // Cached working model name

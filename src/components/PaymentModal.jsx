@@ -1,47 +1,55 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Banknote, QrCode, CheckCircle2, X, Upload, Image, AlertTriangle, RotateCcw } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Banknote, QrCode, CheckCircle2, X, Upload, AlertTriangle, RotateCcw, Split, Users } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
+import { playClickSound, playErrorBuzz } from '../utils/sound';
+import { bahtToSatang, satangToBaht, calcChangeSatang, formatSatang } from '../utils/money';
+import { ROLES, PERMISSIONS, hasPermission } from '../utils/rbac';
 
-export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
-  if (!isOpen) return null;
+export function PaymentModal(props) {
+  if (!props.isOpen) return null;
+  return <PaymentModalInner {...props} />;
+}
 
-  const { cart, settings, setSettings, userRole, verifyAdminPin } = useStore();
+function PaymentModalInner({ onClose, onCompleteSale }) {
+  const { cart, settings, setSettings, userRole, verifyAdminPin, customers } = useStore();
 
-  // Payment method: 'cash' | 'promptpay'
+  // Payment method: 'cash' | 'promptpay' | 'split'
   const [method, setMethod] = useState('cash');
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
 
   // Discount
   const [discount, setDiscount] = useState('');
+  const [discountUnlocked, setDiscountUnlocked] = useState(() =>
+    hasPermission(userRole, PERMISSIONS.POS_DISCOUNT)
+  );
   const [discountPinPrompt, setDiscountPinPrompt] = useState(false);
   const [adminPinInput, setAdminPinInput] = useState('');
   const [pinError, setPinError] = useState('');
 
-  // Cash calculations
-  const rawSubtotal = cart.reduce((sum, item) => sum + item.subtotal, 0);
-  const discountVal = parseFloat(discount) || 0;
-  const netTotal = Math.max(0, rawSubtotal - discountVal);
+  // Exact Satang calculation
+  const rawSubtotalSatang = cart.reduce(
+    (sum, item) => sum + (item.subtotalSatang ?? bahtToSatang(item.subtotal)),
+    0
+  );
+  const discountSatang = Math.min(rawSubtotalSatang, Math.max(0, bahtToSatang(discount)));
+  const netTotalSatang = Math.max(0, rawSubtotalSatang - discountSatang);
+  const netTotal = satangToBaht(netTotalSatang);
 
-  // Default to empty string so user doesn't have to backspace/delete the pre-filled amount!
   const [receivedCash, setReceivedCash] = useState('');
-  const receivedCashNum = parseFloat(receivedCash) || 0;
-  const change = Math.max(0, Number((receivedCashNum - netTotal).toFixed(2)));
+  const [splitCash, setSplitCash] = useState('');
+  const [splitTransfer, setSplitTransfer] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  // Reset fields cleanly whenever modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setReceivedCash('');
-      setDiscount('');
-      setMethod('cash');
-      setDiscountPinPrompt(false);
-      setPinError('');
-    }
-  }, [isOpen]);
+  const receivedCashSatang = bahtToSatang(receivedCash);
+  const changeInfo = calcChangeSatang(receivedCashSatang, netTotalSatang);
 
-  // QR Upload
+  const splitCashSatang = bahtToSatang(splitCash);
+  const splitTransferSatang = bahtToSatang(splitTransfer);
+  const splitSumSatang = splitCashSatang + splitTransferSatang;
+  const splitChangeInfo = calcChangeSatang(splitSumSatang, netTotalSatang);
+
   const qrFileInputRef = useRef(null);
 
-  // Quick cash buttons
   const quickBills = [
     { label: 'พอดี', val: netTotal, isExact: true },
     { label: '20', val: 20 },
@@ -53,67 +61,80 @@ export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
 
   const handleQuickCash = (val) => {
     playClickSound();
+    setErrorMsg('');
     setReceivedCash(String(val));
   };
 
   const handleDiscountChange = (val) => {
-    if (userRole === 'cashier' && parseFloat(val) > 0 && !discountPinPrompt) {
+    if (!discountUnlocked && parseFloat(val) > 0) {
       setDiscountPinPrompt(true);
       return;
     }
     setDiscount(val);
   };
 
-  const handleVerifyPin = (e) => {
+  const handleVerifyPin = async (e) => {
     e.preventDefault();
-    if (verifyAdminPin(adminPinInput)) {
+    const ok = await verifyAdminPin(adminPinInput);
+    if (ok) {
+      setDiscountUnlocked(true);
       setDiscountPinPrompt(false);
       setPinError('');
       setAdminPinInput('');
     } else {
       playErrorBuzz();
-      setPinError('รหัส PIN เจ้าของร้านไม่ถูกต้อง!');
+      setPinError('รหัส PIN เจ้าของร้านไม่ถูกต้อง');
     }
   };
 
-  // Handle uploading custom permanent QR
   const handleQrFileUpload = (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const base64 = event.target?.result;
-        if (base64) {
-          setSettings((prev) => ({
-            ...prev,
-            permanentQrImage: base64,
-          }));
-          playClickSound();
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      if (event.target?.result) {
+        setSettings((prev) => ({ ...prev, permanentQrImage: String(event.target.result) }));
+        playClickSound();
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleConfirmPayment = () => {
-    if (method === 'cash' && (receivedCashNum < netTotal || receivedCashNum === 0)) {
+    setErrorMsg('');
+    if (method === 'cash' && (!changeInfo.sufficient || receivedCashSatang === 0)) {
       playErrorBuzz();
-      alert('จำนวนเงินที่รับมาน้อยกว่ายอดชำระ! (กรุณาใส่จำนวนเงิน หรือกดปุ่ม พอดี)');
+      setErrorMsg('จำนวนเงินสดที่รับน้อยกว่ายอดชำระ');
+      return;
+    }
+    if (method === 'split' && (!splitChangeInfo.sufficient || splitSumSatang === 0)) {
+      playErrorBuzz();
+      setErrorMsg('ยอดเงินสดและเงินโอนรวมกันยังน้อยกว่ายอดชำระ');
       return;
     }
 
-    try {
-      onCompleteSale({
-        paymentMethod: method,
-        cashReceived: method === 'cash' ? receivedCashNum : netTotal,
-        change: method === 'cash' ? change : 0,
-        discount: discountVal,
-        cashierName: userRole === 'owner' ? 'เจ้าของร้าน' : 'แคชเชียร์',
-      });
-    } catch (err) {
-      console.error('Complete sale error:', err);
-    } finally {
+    const payments =
+      method === 'split'
+        ? [
+            ...(splitCashSatang > 0 ? [{ method: 'cash', amount: satangToBaht(splitCashSatang) }] : []),
+            ...(splitTransferSatang > 0 ? [{ method: 'promptpay', amount: satangToBaht(splitTransferSatang) }] : []),
+          ]
+        : null;
+
+    const sale = onCompleteSale({
+      paymentMethod: method,
+      payments,
+      cashReceived: method === 'cash' ? satangToBaht(receivedCashSatang) : method === 'split' ? satangToBaht(splitSumSatang) : netTotal,
+      change: method === 'cash' ? satangToBaht(changeInfo.changeSatang) : method === 'split' ? satangToBaht(splitChangeInfo.changeSatang) : 0,
+      discount: satangToBaht(discountSatang),
+      customerId: selectedCustomerId || null,
+      cashierName: userRole === ROLES.STORE_OWNER ? 'เจ้าของร้าน' : 'พนักงานขาย',
+    });
+
+    if (sale) {
       onClose();
+    } else {
+      setErrorMsg('บันทึกการขายไม่สำเร็จ ลองอีกครั้ง');
     }
   };
 
@@ -121,66 +142,62 @@ export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content payment-modal animate-scale-up" onClick={(e) => e.stopPropagation()}>
-        {/* Header with Logo */}
+      <div className="modal-content payment-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="header-info">
             <img src="/logo.png" alt="พารวย" className="modal-logo-header" />
             <div>
-              <h3 className="modal-title">คิดเงิน / รับชำระ</h3>
-              <p className="modal-subtitle">รายการทั้งหมด {cart.length} ชิ้น</p>
+              <h3 className="modal-title">เก็บเงิน</h3>
+              <p className="modal-subtitle">{cart.length} รายการในบิล</p>
             </div>
           </div>
-          <button className="icon-btn close-btn" onClick={onClose}>
+          <button type="button" className="icon-btn close-btn" onClick={onClose} aria-label="ปิด">
             <X size={20} />
           </button>
         </div>
 
-        {/* Big Net Total Banner */}
+        {/* Net Total */}
         <div className="net-total-display">
           <span className="net-label">ยอดที่ต้องชำระ</span>
-          <div className="net-number">
-            {netTotal.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          <div className="net-number tabular-nums">
+            {formatSatang(netTotalSatang)}
             <span className="currency"> บาท</span>
           </div>
-          {rawSubtotal !== netTotal && (
-            <span className="subtotal-note">
-              (ยอดรวม {rawSubtotal.toFixed(2)} บาท - ส่วนลด {discountVal.toFixed(2)} บาท)
+          {discountSatang > 0 && (
+            <span className="subtotal-note tabular-nums">
+              ยอดสินค้า {formatSatang(rawSubtotalSatang)} ฿ - ส่วนลด {formatSatang(discountSatang)} ฿
             </span>
           )}
         </div>
 
-        {/* Method Switch: Cash or Permanent QR */}
+        {errorMsg && (
+          <div className="inline-alert inline-alert-danger mx-4 mt-2">
+            <AlertTriangle size={16} />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Method Tabs */}
         <div className="mode-toggle-group">
-          <button
-            type="button"
-            className={`mode-btn ${method === 'cash' ? 'active' : ''}`}
-            onClick={() => {
-              playClickSound();
-              setMethod('cash');
-            }}
-          >
-            <Banknote size={20} />
-            <span>1. เงินสด (Cash)</span>
+          <button type="button" className={`mode-btn ${method === 'cash' ? 'active' : ''}`} onClick={() => setMethod('cash')}>
+            <Banknote size={18} />
+            <span>เงินสด</span>
           </button>
-          <button
-            type="button"
-            className={`mode-btn ${method === 'promptpay' ? 'active' : ''}`}
-            onClick={() => {
-              playClickSound();
-              setMethod('promptpay');
-            }}
-          >
-            <QrCode size={20} />
-            <span>2. สแกนคิวอาร์ (QR ร้าน)</span>
+          <button type="button" className={`mode-btn ${method === 'promptpay' ? 'active' : ''}`} onClick={() => setMethod('promptpay')}>
+            <QrCode size={18} />
+            <span>สแกน QR</span>
+          </button>
+          <button type="button" className={`mode-btn ${method === 'split' ? 'active' : ''}`} onClick={() => setMethod('split')}>
+            <Split size={18} />
+            <span>แบ่งจ่าย</span>
           </button>
         </div>
 
-        {/* Cash Tab Content */}
+        {/* Cash */}
         {method === 'cash' && (
           <div className="cash-tab-body">
             <div className="form-group">
-              <label className="form-label font-medium">เงินที่รับจากลูกค้า (บาท):</label>
+              <label className="form-label">เงินที่รับจากลูกค้า (บาท)</label>
               <div className="big-input-wrapper">
                 <input
                   type="number"
@@ -188,12 +205,11 @@ export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
                   min="0"
                   inputMode="decimal"
                   placeholder="0.00"
-                  className="big-number-input highlight-cash"
+                  className="big-number-input highlight-cash tabular-nums"
                   value={receivedCash}
                   onChange={(e) => setReceivedCash(e.target.value)}
-                  onFocus={(e) => e.target.select()}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && receivedCashNum >= netTotal) {
+                    if (e.key === 'Enter' && changeInfo.sufficient && receivedCashSatang > 0) {
                       handleConfirmPayment();
                     }
                   }}
@@ -203,9 +219,7 @@ export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
               </div>
             </div>
 
-            {/* Quick Bill Chips */}
             <div className="chips-container">
-              <span className="chip-label">ปุ่มรับเงินด่วน:</span>
               <div className="chip-list">
                 {quickBills.map((bill, idx) => (
                   <button
@@ -217,156 +231,180 @@ export function PaymentModal({ isOpen, onClose, onCompleteSale }) {
                     {bill.label}
                   </button>
                 ))}
-                <button
-                  type="button"
-                  className="quick-chip clear-chip"
-                  onClick={() => {
-                    playClickSound();
-                    setReceivedCash('');
-                  }}
-                  title="ล้างจำนวนเงิน"
-                >
+                <button type="button" className="quick-chip clear-chip" onClick={() => setReceivedCash('')}>
                   <RotateCcw size={13} />
                   <span>ล้าง</span>
                 </button>
               </div>
             </div>
 
-            {/* Giant Change Display */}
-            {(!receivedCash || receivedCashNum === 0) ? (
+            {!receivedCash || receivedCashSatang === 0 ? (
               <div className="change-display-card waiting">
                 <div className="change-label">รอรับเงินจากลูกค้า</div>
-                <div className="change-value text-muted">
-                  0.00 <small>บาท</small>
-                </div>
-                <span className="text-xs text-muted">พิมพ์จำนวนเงิน หรือแตะปุ่ม &quot;พอดี&quot; / แบงก์</span>
+                <div className="change-value text-muted tabular-nums">0.00 <small>บาท</small></div>
               </div>
-            ) : receivedCashNum < netTotal ? (
+            ) : !changeInfo.sufficient ? (
               <div className="change-display-card insufficient">
                 <div className="change-label">ยังขาดอีก</div>
-                <div className="change-value">
-                  {(netTotal - receivedCashNum).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
-                  <small> บาท</small>
-                </div>
+                <div className="change-value tabular-nums">{formatSatang(changeInfo.shortfallSatang)} <small>บาท</small></div>
               </div>
             ) : (
               <div className="change-display-card success">
-                <div className="change-label">เงินทอนลูกค้า</div>
-                <div className="change-value">
-                  {change.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
-                  <small> บาท</small>
-                </div>
+                <div className="change-label">เงินทอน</div>
+                <div className="change-value tabular-nums">{formatSatang(changeInfo.changeSatang)} <small>บาท</small></div>
               </div>
             )}
           </div>
         )}
 
-        {/* Permanent QR Code Tab */}
+        {/* QR PromptPay */}
         {method === 'promptpay' && (
           <div className="promptpay-tab-body text-center">
-            <div className="permanent-qr-display-card animate-scale-up">
-              <div className="qr-badge-top">
-                <img src="/logo.png" alt="โลโก้" className="qr-badge-logo" />
-                <span>คิวอาร์โค้ดร้านพารวย</span>
-              </div>
-
+            <div className="permanent-qr-display-card">
               <div className="qr-image-container">
                 <img
                   src={currentQrSrc}
                   alt="คิวอาร์โค้ดร้าน"
                   className="permanent-qr-img"
-                  onError={(e) => {
-                    e.currentTarget.src = '/qr-promptpay.png';
-                  }}
+                  onError={(e) => { e.currentTarget.src = '/qr-promptpay.png'; }}
                 />
               </div>
-
               <div className="qr-bottom-amount">
-                <span className="text-muted text-xs">ลูกค้าสแกนจ่ายยอด:</span>
-                <div className="qr-target-price">
-                  {netTotal.toLocaleString('th-TH', { minimumFractionDigits: 2 })} <small>บาท</small>
-                </div>
+                <span className="text-muted text-xs">ยอดโอน</span>
+                <div className="qr-target-price tabular-nums">{formatSatang(netTotalSatang)} <small>บาท</small></div>
               </div>
             </div>
-
-            {/* Button to replace permanent QR anytime */}
+            <p className="text-xs text-muted mt-2">
+              กรุณาตรวจสอบสลิปหรือยอดเงินเข้าบัญชีธนาคารจริงก่อนกดบันทึก (ระบบยังไม่ได้เชื่อมตรวจสอบสลิปอัตโนมัติ)
+            </p>
             <div className="qr-upload-tool mt-2">
-              <input
-                ref={qrFileInputRef}
-                type="file"
-                accept="image/*"
-                style={{ display: 'none' }}
-                onChange={handleQrFileUpload}
-              />
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm text-xs"
-                onClick={() => qrFileInputRef.current?.click()}
-              >
+              <input ref={qrFileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleQrFileUpload} />
+              <button type="button" className="btn btn-ghost btn-sm text-xs" onClick={() => qrFileInputRef.current?.click()}>
                 <Upload size={14} />
-                <span>อัปโหลด / เปลี่ยนรูปป้าย QR ของร้าน</span>
+                <span>เปลี่ยนรูปป้าย QR ร้าน</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Optional Discount Field */}
-        <div className="discount-collapsible">
-          <div className="form-group inline-flex items-center gap-2">
-            <label className="form-label mb-0 text-sm">ส่วนลดท้ายบิล (ถ้ามี):</label>
+        {/* Split Payment */}
+        {method === 'split' && (
+          <div className="cash-tab-body">
+            <div className="form-row">
+              <div className="form-group flex-1">
+                <label className="form-label">เงินสด (บาท)</label>
+                <input
+                  type="number"
+                  step="0.25"
+                  min="0"
+                  className="form-control tabular-nums"
+                  placeholder="0.00"
+                  value={splitCash}
+                  onChange={(e) => {
+                    setSplitCash(e.target.value);
+                    const rem = Math.max(0, netTotalSatang - bahtToSatang(e.target.value));
+                    setSplitTransfer(rem > 0 ? String(satangToBaht(rem)) : '0');
+                  }}
+                />
+              </div>
+              <div className="form-group flex-1">
+                <label className="form-label">โอน / พร้อมเพย์ (บาท)</label>
+                <input
+                  type="number"
+                  step="0.25"
+                  min="0"
+                  className="form-control tabular-nums"
+                  placeholder="0.00"
+                  value={splitTransfer}
+                  onChange={(e) => setSplitTransfer(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="text-sm font-medium tabular-nums">
+              รวมที่รับ: <strong>{formatSatang(splitSumSatang)} บาท</strong>
+              {splitChangeInfo.sufficient
+                ? ` · เงินทอน ${formatSatang(splitChangeInfo.changeSatang)} บาท`
+                : ` · ขาดอีก ${formatSatang(splitChangeInfo.shortfallSatang)} บาท`}
+            </div>
+          </div>
+        )}
+
+        {/* Optional Customer & Bill Discount */}
+        <div className="discount-collapsible flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2">
+            <label className="form-label mb-0 text-sm">ส่วนลดท้ายบิล:</label>
             <input
               type="number"
               step="1"
               min="0"
-              className="form-control form-control-sm"
+              className="form-control form-control-sm tabular-nums"
               style={{ width: '90px' }}
-              placeholder="0.00"
+              placeholder="0"
               value={discount}
               onChange={(e) => handleDiscountChange(e.target.value)}
             />
             <span className="text-sm">บาท</span>
           </div>
+
+          {customers.length > 0 && (
+            <div className="inline-flex items-center gap-1">
+              <Users size={15} className="text-muted" />
+              <select
+                className="form-control form-control-sm"
+                value={selectedCustomerId}
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+              >
+                <option value="">ลูกค้าทั่วไป (ไม่สะสมแต้ม)</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.displayName} ({c.points || 0} แต้ม)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
-        {/* Admin PIN Prompt if Cashier gives discount */}
         {discountPinPrompt && (
-          <div className="pin-prompt-box animate-shake">
+          <div className="pin-prompt-box">
             <div className="flex items-center gap-2 text-warning mb-2 text-xs">
               <AlertTriangle size={16} />
-              <span>ใส่ PIN เจ้าของร้านเพื่ออนุมัติส่วนลด:</span>
+              <span>ใส่รหัส PIN เจ้าของร้านเพื่ออนุมัติส่วนลด</span>
             </div>
             <form onSubmit={handleVerifyPin} className="flex gap-2">
               <input
                 type="password"
-                maxLength="4"
-                className="form-control form-control-sm text-center"
-                placeholder="PIN 4 หลัก"
+                maxLength={6}
+                className="form-control form-control-sm text-center font-mono"
+                placeholder="PIN"
                 value={adminPinInput}
                 onChange={(e) => setAdminPinInput(e.target.value)}
                 autoFocus
               />
-              <button type="submit" className="btn btn-warning btn-sm">
-                ยืนยัน PIN
-              </button>
+              <button type="submit" className="btn btn-warning btn-sm">ยืนยัน</button>
             </form>
             {pinError && <p className="text-danger text-xs mt-1">{pinError}</p>}
           </div>
         )}
 
-        {/* Modal Actions */}
         <div className="modal-actions">
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
-            ยกเลิก
-          </button>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>ยกเลิก</button>
           <button
             type="button"
-            className="btn btn-success btn-large flex-1 font-bold"
+            className="btn btn-success btn-large flex-1"
             onClick={handleConfirmPayment}
-            disabled={method === 'cash' && (receivedCashNum < netTotal || receivedCashNum === 0)}
+            disabled={
+              (method === 'cash' && (!changeInfo.sufficient || receivedCashSatang === 0)) ||
+              (method === 'split' && (!splitChangeInfo.sufficient || splitSumSatang === 0))
+            }
           >
-            <CheckCircle2 size={22} />
+            <CheckCircle2 size={20} />
             <span>
-              {method === 'cash' ? 'รับเงินเรียบร้อย (เสร็จสิ้น)' : 'ลูกค้าโอนแล้ว (เสร็จสิ้น)'}
+              {method === 'cash'
+                ? 'บันทึกการรับเงินสด'
+                : method === 'split'
+                ? 'บันทึกการแบ่งจ่าย'
+                : 'ยืนยันเห็นยอดโอนแล้ว'}
             </span>
           </button>
         </div>

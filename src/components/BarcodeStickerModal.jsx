@@ -4,8 +4,12 @@ import { getEan13BinaryPattern } from '../utils/barcode';
 import { useStore } from '../context/StoreContext';
 import { playClickSound } from '../utils/sound';
 
-export function BarcodeStickerModal({ product, isOpen, onClose }) {
-  if (!isOpen || !product) return null;
+export function BarcodeStickerModal(props) {
+  if (!props.isOpen || !props.product) return null;
+  return <BarcodeStickerModalInner {...props} />;
+}
+
+function BarcodeStickerModalInner({ product, onClose }) {
 
   const { settings } = useStore();
   const stickerRef = useRef(null);

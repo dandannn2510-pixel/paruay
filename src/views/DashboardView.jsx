@@ -1,228 +1,408 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   TrendingUp,
   AlertTriangle,
   PackageX,
-  Clock,
   ShoppingCart,
   PlusCircle,
   FileText,
   Copy,
   Check,
   ArrowRight,
-  Sparkles,
   Layers,
   Banknote,
   QrCode,
+  Wallet,
+  MessageSquareText,
+  Receipt,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ProductThumbnail } from '../components/ProductThumbnail';
 import { playClickSound } from '../utils/sound';
+import { computeStoreFinancials } from '../utils/smartAssistant';
+import { formatSatang, getBangkokDateKey, getBangkokHour, bahtToSatang, satangToBaht } from '../utils/money';
+
+const THAI_SHORT_DAYS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
 
 export function DashboardView({ onNavigate }) {
-  const { products, salesHistory, activeShift } = useStore();
+  const { products, salesHistory, expenses, activeShift } = useStore();
   const [copiedPo, setCopiedPo] = useState(false);
 
-  // Today's sales calculation
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const todaySales = salesHistory.filter((s) => s.createdAt.slice(0, 10) === todayStr);
+  const todayStats = computeStoreFinancials({
+    salesHistory,
+    expenses,
+    products,
+    preset: 'today',
+  });
+  const monthStats = computeStoreFinancials({
+    salesHistory,
+    expenses,
+    products,
+    preset: 'this_month',
+  });
 
-  const todayRevenue = todaySales.reduce((sum, s) => sum + s.total, 0);
-  const todayCash = todaySales
-    .filter((s) => s.paymentMethod === 'cash')
-    .reduce((sum, s) => sum + s.total, 0);
-  const todayPromptpay = todaySales
-    .filter((s) => s.paymentMethod === 'promptpay')
-    .reduce((sum, s) => sum + s.total, 0);
-  const todayBillCount = todaySales.length;
+  // Build real 7-day sales series in Asia/Bangkok (strictly from real salesHistory)
+  const weeklySeries = useMemo(() => {
+    const todayKey = getBangkokDateKey();
+    const [y, m, d] = todayKey.split('-').map(Number);
+    const anchor = new Date(Date.UTC(y, m - 1, d));
+    const buckets = [];
 
-  // Inventory alert status
-  const outOfStockProducts = products.filter((p) => p.active && p.stock <= 0);
+    for (let offset = -6; offset <= 0; offset++) {
+      const dt = new Date(anchor.getTime() + offset * 86400000);
+      const key = dt.toISOString().slice(0, 10);
+      const dayLabel = THAI_SHORT_DAYS[dt.getUTCDay()];
+      let cashSatang = 0;
+      let qrSatang = 0;
+
+      for (const s of salesHistory) {
+        if (!s || s.status !== 'completed') continue;
+        if (getBangkokDateKey(s.createdAt) !== key) continue;
+        const amt = s.totalSatang ?? bahtToSatang(s.total);
+        if (s.paymentMethod === 'cash') cashSatang += amt;
+        else qrSatang += amt;
+      }
+
+      buckets.push({
+        key,
+        label: dayLabel,
+        dateShort: `${dt.getUTCDate()}/${dt.getUTCMonth() + 1}`,
+        cash: satangToBaht(cashSatang),
+        qr: satangToBaht(qrSatang),
+        total: satangToBaht(cashSatang + qrSatang),
+      });
+    }
+    return buckets;
+  }, [salesHistory]);
+
+  const maxDaily = Math.max(...weeklySeries.map((b) => Math.max(b.cash, b.qr, b.total)), 100);
+  const hasAnyWeeklySales = weeklySeries.some((b) => b.total > 0);
+
+  // Payment mix for real donut visualization
+  const totalPaySatang = monthStats.cashSalesSatang + monthStats.promptpaySalesSatang;
+  const cashPct = totalPaySatang > 0 ? Math.round((monthStats.cashSalesSatang / totalPaySatang) * 100) : 0;
+  const qrPct = totalPaySatang > 0 ? 100 - cashPct : 0;
+  const ringCircumference = 2 * Math.PI * 52;
+  const cashArc = (cashPct / 100) * ringCircumference;
+
+  // Peak hour
+  const hourCounts = {};
+  salesHistory
+    .filter((s) => s.status === 'completed')
+    .forEach((s) => {
+      const h = getBangkokHour(s.createdAt);
+      hourCounts[h] = (hourCounts[h] || 0) + 1;
+    });
+  const peakHourEntry = Object.entries(hourCounts).sort((a, b) => b[1] - a[1])[0];
+  const peakHourLabel = peakHourEntry
+    ? `${String(peakHourEntry[0]).padStart(2, '0')}:00–${String((Number(peakHourEntry[0]) + 1) % 24).padStart(2, '0')}:00 น.`
+    : 'ยังไม่มีข้อมูล';
+
+  const outOfStockProducts = products.filter((p) => p.active !== false && Number(p.stock) <= 0);
   const lowStockProducts = products.filter(
-    (p) => p.active && p.stock > 0 && p.stock <= p.minStockAlert
+    (p) => p.active !== false && Number(p.stock) > 0 && Number(p.stock) <= Number(p.minStockAlert || 5)
   );
-  const freshProduceProducts = products.filter(
-    (p) => p.active && (p.type === 'fresh' || p.isWeighted)
-  );
+  const alertCount = outOfStockProducts.length + lowStockProducts.length;
+  const recentSales = salesHistory.slice(0, 5);
 
-  // Generate Purchase Order list text to copy for wholesale store
   const handleCopyPoList = () => {
     playClickSound();
     const needed = [...outOfStockProducts, ...lowStockProducts];
-    if (needed.length === 0) {
-      alert('ยินดีด้วย! ไม่มีสินค้าที่ต้องสั่งซื้อเพิ่มเติมในขณะนี้');
-      return;
-    }
+    if (needed.length === 0) return;
 
-    let poText = `📋 รายการสั่งซื้อของเข้าร้าน (${new Date().toLocaleDateString('th-TH')})\n`;
+    let poText = `รายการสั่งซื้อของเข้าร้าน (${todayStats.startKey})\n`;
     poText += `------------------------------------\n`;
     needed.forEach((item, index) => {
       const status = item.stock <= 0 ? 'หมดสต็อก' : `เหลือ ${item.stock} ${item.unit}`;
-      poText += `${index + 1}. ${item.name} (${status}) [บาร์โค้ด: ${item.barcode || '-'}]\n`;
+      poText += `${index + 1}. ${item.name} (${status}) [รหัส: ${item.barcode || '-'}]\n`;
     });
-    poText += `------------------------------------\n`;
-    poText += `รวมทั้งหมด ${needed.length} รายการ`;
+    poText += `------------------------------------\nรวม ${needed.length} รายการ`;
 
-    navigator.clipboard.writeText(poText);
+    navigator.clipboard?.writeText(poText);
     setCopiedPo(true);
     setTimeout(() => setCopiedPo(false), 2000);
   };
 
   return (
-    <div className="dashboard-layout animate-fade-in">
-      {/* Top Welcome & Shift Banner */}
+    <div className="dashboard-layout">
+      {/* Header Row */}
       <div className="dashboard-hero">
         <div className="hero-text">
-          <h2>📊 ภาพรวมร้านและการแจ้งเตือนสต็อก</h2>
+          <h2>ภาพรวมร้านวันนี้</h2>
           <p className="hero-subtitle">
             {activeShift
-              ? `กะเปิดอยู่โดย ${activeShift.cashierName} (เงินทอนตั้งต้น ${activeShift.startCash} บาท)`
-              : 'สถานะ: ยังไม่ได้เปิดกะ'}
+              ? `กะเปิดอยู่โดย ${activeShift.cashierName} · เงินตั้งต้น ${Number(activeShift.startCash || 0).toLocaleString('th-TH')} บาท`
+              : 'ยังไม่ได้เปิดกะการขาย'}
+            {' · '}ช่วงเวลาขายดีที่สุด: {peakHourLabel}
           </p>
         </div>
         <div className="hero-actions">
-          <button
-            type="button"
-            className="btn btn-primary btn-large font-bold"
-            onClick={() => onNavigate('pos')}
-          >
-            <ShoppingCart size={20} />
-            <span>ไปที่หน้าขาย (POS)</span>
+          <button type="button" className="btn btn-secondary" onClick={() => onNavigate('assistant')}>
+            <MessageSquareText size={17} />
+            <span>ถามผู้ช่วยพารวย</span>
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => onNavigate('pos')}>
+            <ShoppingCart size={17} />
+            <span>ไปหน้าขาย</span>
           </button>
         </div>
       </div>
 
-      {/* Sales Summary Metric Cards */}
+      {todayStats.hasIncompleteCost && todayStats.billCount > 0 && (
+        <div className="inline-alert inline-alert-warning mb-4">
+          <AlertTriangle size={18} />
+          <span>มีสินค้าบางรายการยังไม่ได้กรอกราคาทุน ตัวเลขกำไรขั้นต้นอาจยังคำนวณไม่ครบ</span>
+        </div>
+      )}
+
+      {/* 4-Column KPI Row */}
       <div className="metrics-grid">
-        <div className="metric-card card-revenue">
+        <div className="metric-card">
           <div className="metric-icon-wrap">
-            <TrendingUp size={24} />
+            <TrendingUp size={20} />
           </div>
           <div className="metric-info">
-            <span className="metric-label">ยอดขายวันนี้</span>
-            <h3 className="metric-number">
-              {todayRevenue.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
-              <small> บาท</small>
-            </h3>
-            <span className="metric-meta">จำนวน {todayBillCount} บิล</span>
-          </div>
-        </div>
-
-        <div className="metric-card card-cash">
-          <div className="metric-icon-wrap">
-            <Banknote size={24} />
-          </div>
-          <div className="metric-info">
-            <span className="metric-label">เงินสดรับวันนี้</span>
-            <h3 className="metric-number">
-              {todayCash.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
-              <small> บาท</small>
-            </h3>
-            <span className="metric-meta">ในลิ้นชักคิดเงิน</span>
-          </div>
-        </div>
-
-        <div className="metric-card card-promptpay">
-          <div className="metric-icon-wrap">
-            <QrCode size={24} />
-          </div>
-          <div className="metric-info">
-            <span className="metric-label">โอนพร้อมเพย์</span>
-            <h3 className="metric-number">
-              {todayPromptpay.toLocaleString('th-TH', { minimumFractionDigits: 2 })}
-              <small> บาท</small>
-            </h3>
-            <span className="metric-meta">เข้าบัญชีธนาคาร</span>
-          </div>
-        </div>
-
-        <div className="metric-card card-alerts">
-          <div className="metric-icon-wrap">
-            <AlertTriangle size={24} />
-          </div>
-          <div className="metric-info">
-            <span className="metric-label">สินค้าเตือนสต็อก</span>
-            <h3 className="metric-number text-danger">
-              {outOfStockProducts.length + lowStockProducts.length}
-              <small> รายการ</small>
-            </h3>
+            <span className="metric-label">ยอดขายสุทธิวันนี้</span>
+            <strong className="metric-number tabular-nums">
+              {formatSatang(todayStats.netSalesSatang)} <small>บาท</small>
+            </strong>
             <span className="metric-meta">
-              (หมด {outOfStockProducts.length} / ใกล้หมด {lowStockProducts.length})
+              {todayStats.billCount === 0
+                ? 'ยังไม่มีรายการขายวันนี้'
+                : `${todayStats.billCount} บิล · เฉลี่ย ${formatSatang(todayStats.avgBillSatang)} ฿/บิล`}
+            </span>
+          </div>
+        </div>
+
+        <div className="metric-card">
+          <div className="metric-icon-wrap tone-green">
+            <Wallet size={20} />
+          </div>
+          <div className="metric-info">
+            <span className="metric-label">กำไรขั้นต้นวันนี้</span>
+            <strong className="metric-number tabular-nums text-success">
+              {formatSatang(todayStats.grossProfitSatang)} <small>บาท</small>
+            </strong>
+            <span className="metric-meta">
+              ต้นทุนขาย {formatSatang(todayStats.cogsSatang)} ฿ · คืนสินค้า {formatSatang(todayStats.refundSatang)} ฿
+            </span>
+          </div>
+        </div>
+
+        <div className="metric-card">
+          <div className="metric-icon-wrap tone-slate">
+            <Banknote size={20} />
+          </div>
+          <div className="metric-info">
+            <span className="metric-label">ยอดขายเดือนนี้</span>
+            <strong className="metric-number tabular-nums">
+              {formatSatang(monthStats.netSalesSatang)} <small>บาท</small>
+            </strong>
+            <span className="metric-meta">
+              ค่าใช้จ่าย {formatSatang(monthStats.operatingExpensesSatang)} ฿ · กำไรประมาณ {formatSatang(monthStats.operatingProfitSatang)} ฿
+            </span>
+          </div>
+        </div>
+
+        <div className="metric-card">
+          <div className="metric-icon-wrap tone-amber">
+            <AlertTriangle size={20} />
+          </div>
+          <div className="metric-info">
+            <span className="metric-label">ของใกล้หมด / หมดสต็อก</span>
+            <strong className={`metric-number tabular-nums ${alertCount > 0 ? 'text-danger' : 'text-success'}`}>
+              {alertCount} <small>รายการ</small>
+            </strong>
+            <span className="metric-meta">
+              มูลค่าสต็อกราคาทุน {formatSatang(todayStats.inventoryCostValueSatang)} ฿
             </span>
           </div>
         </div>
       </div>
 
-      {/* Stock Alerts & Quick Order Section */}
+      {/* Charts & Payment Mix Row (Real Store Data Only) */}
+      <div className="dashboard-charts-grid">
+        {/* 7-Day Sales Activity Bar Chart */}
+        <div className="dashboard-panel">
+          <div className="panel-header">
+            <h3>ยอดขาย 7 วันล่าสุด</h3>
+            <div className="chart-legend">
+              <span><i className="legend-dot red" />เงินสด</span>
+              <span><i className="legend-dot slate" />พร้อมเพย์ / โอน</span>
+            </div>
+          </div>
+          <div className="panel-body">
+            {!hasAnyWeeklySales ? (
+              <div className="empty-alert-message">
+                <Receipt size={30} className="text-muted" />
+                <p>ยังไม่มีรายการขายในช่วง 7 วันที่ผ่านมา</p>
+                <span className="text-xs text-muted">เมื่อเริ่มบันทึกการขาย กราฟยอดขายรายวันจะแสดงจากข้อมูลจริงทันที</span>
+              </div>
+            ) : (
+              <div className="chart-svg-wrap">
+                <svg viewBox="0 0 560 200" width="100%" height="200" role="img" aria-label="กราฟยอดขาย 7 วันล่าสุด">
+                  {/* Horizontal gridlines */}
+                  {[0, 0.25, 0.5, 0.75, 1].map((ratio, idx) => {
+                    const y = 165 - ratio * 135;
+                    const val = Math.round(maxDaily * ratio);
+                    return (
+                      <g key={idx}>
+                        <line x1="48" y1={y} x2="545" y2={y} stroke="#EEF0F4" strokeWidth="1" />
+                        <text x="42" y={y + 4} textAnchor="end" fontSize="10" fill="#717784">
+                          {val.toLocaleString('th-TH')}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Daily paired bars */}
+                  {weeklySeries.map((day, idx) => {
+                    const groupX = 72 + idx * 68;
+                    const cashH = Math.max(day.cash > 0 ? 4 : 0, (day.cash / maxDaily) * 135);
+                    const qrH = Math.max(day.qr > 0 ? 4 : 0, (day.qr / maxDaily) * 135);
+                    return (
+                      <g key={day.key}>
+                        <rect
+                          x={groupX}
+                          y={165 - cashH}
+                          width="16"
+                          height={cashH}
+                          rx="4"
+                          fill="#C62828"
+                        />
+                        <rect
+                          x={groupX + 20}
+                          y={165 - qrH}
+                          width="16"
+                          height={qrH}
+                          rx="4"
+                          fill="#94A3B8"
+                        />
+                        <text x={groupX + 18} y="182" textAnchor="middle" fontSize="11" fontWeight="600" fill="#5F6672">
+                          {day.label}
+                        </text>
+                        <text x={groupX + 18} y="195" textAnchor="middle" fontSize="9.5" fill="#94A3B8">
+                          {day.dateShort}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Payment Mix Donut + Recent Bills */}
+        <div className="dashboard-panel">
+          <div className="panel-header">
+            <h3>สัดส่วนรับเงินเดือนนี้</h3>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('reports')}>
+              <span>ดูรายงานเต็ม</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+          <div className="panel-body">
+            <div className="donut-summary-wrap">
+              <svg width="136" height="136" viewBox="0 0 136 136" role="img" aria-label="สัดส่วนวิธีชำระเงิน">
+                <circle cx="68" cy="68" r="52" fill="none" stroke="#E6E8EC" strokeWidth="16" />
+                {totalPaySatang > 0 && (
+                  <>
+                    <circle
+                      cx="68"
+                      cy="68"
+                      r="52"
+                      fill="none"
+                      stroke="#94A3B8"
+                      strokeWidth="16"
+                      strokeDasharray={`${ringCircumference} ${ringCircumference}`}
+                      transform="rotate(-90 68 68)"
+                    />
+                    <circle
+                      cx="68"
+                      cy="68"
+                      r="52"
+                      fill="none"
+                      stroke="#C62828"
+                      strokeWidth="16"
+                      strokeDasharray={`${cashArc} ${ringCircumference}`}
+                      strokeLinecap="round"
+                      transform="rotate(-90 68 68)"
+                    />
+                  </>
+                )}
+                <text x="68" y="64" textAnchor="middle" fontSize="11" fill="#717784">บิลเดือนนี้</text>
+                <text x="68" y="83" textAnchor="middle" fontSize="18" fontWeight="700" fill="#171717">
+                  {monthStats.billCount}
+                </text>
+              </svg>
+
+              <div className="donut-legend-list">
+                <div className="donut-legend-row">
+                  <span className="flex items-center gap-2">
+                    <Banknote size={15} className="text-primary" />
+                    <span>เงินสด ({cashPct}%)</span>
+                  </span>
+                  <strong className="tabular-nums">{formatSatang(monthStats.cashSalesSatang)} ฿</strong>
+                </div>
+                <div className="donut-legend-row">
+                  <span className="flex items-center gap-2">
+                    <QrCode size={15} className="text-muted" />
+                    <span>พร้อมเพย์ / โอน ({qrPct}%)</span>
+                  </span>
+                  <strong className="tabular-nums">{formatSatang(monthStats.promptpaySalesSatang)} ฿</strong>
+                </div>
+                <div className="donut-legend-row border-t pt-2">
+                  <span className="text-muted">รับเงินสดวันนี้</span>
+                  <strong className="tabular-nums text-success">{formatSatang(todayStats.cashSalesSatang)} ฿</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Low Stock & Top Performers / Recent Bills */}
       <div className="dashboard-sections-grid">
-        {/* Out of Stock & Low Stock Items */}
-        <div className="dashboard-panel alert-panel">
+        {/* Low Stock Alert Panel */}
+        <div className="dashboard-panel">
           <div className="panel-header">
             <div className="flex items-center gap-2">
-              <PackageX className="text-danger" size={22} />
-              <h3>รายการสินค้าที่หมดและใกล้หมดสต็อก</h3>
+              <PackageX className="text-danger" size={19} />
+              <h3>ของอะไรใกล้หมด</h3>
             </div>
-            <button
-              type="button"
-              className="btn btn-outline-primary btn-sm"
-              onClick={handleCopyPoList}
-              title="คัดลอกรายการสำหรับส่งสั่งของที่แม็คโครหรือตลาดสด"
-            >
-              {copiedPo ? <Check size={16} className="text-success" /> : <Copy size={16} />}
-              <span>{copiedPo ? 'คัดลอกเรียบร้อย!' : 'สร้างรายการสั่งของ'}</span>
-            </button>
+            {alertCount > 0 && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopyPoList}>
+                {copiedPo ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+                <span>{copiedPo ? 'คัดลอกแล้ว' : 'คัดลอกรายการสั่งของ'}</span>
+              </button>
+            )}
           </div>
 
           <div className="panel-body">
-            {outOfStockProducts.length === 0 && lowStockProducts.length === 0 ? (
+            {alertCount === 0 ? (
               <div className="empty-alert-message">
-                <Check size={32} className="text-success" />
-                <p>สินค้าในร้านเพียงพอ ไม่มีรายการหมดหรือใกล้หมดสต็อก</p>
+                <Check size={28} className="text-success" />
+                <p>สต็อกสินค้าทุกรายการยังเพียงพอ</p>
               </div>
             ) : (
               <div className="alert-items-list">
-                {/* Out of Stock (Red) */}
-                {outOfStockProducts.map((p) => (
-                  <div key={p.id} className="alert-item-card out-of-stock-border">
-                    <div className="alert-item-title flex items-center gap-2">
-                      <ProductThumbnail product={p} size={36} />
-                      <div>
-                        <strong>{p.name}</strong>
-                        <div className="text-muted text-xs font-mono">{p.barcode || 'ไม่มีบาร์โค้ด'}</div>
+                {[...outOfStockProducts, ...lowStockProducts].slice(0, 6).map((p) => (
+                  <div key={p.id} className="alert-item-card">
+                    <div className="alert-item-title flex items-center gap-3">
+                      <ProductThumbnail product={p} size={38} />
+                      <div className="min-w-0">
+                        <strong className="block truncate">{p.name}</strong>
+                        <span className="block text-muted text-xs font-mono">{p.barcode || '-'}</span>
                       </div>
                     </div>
                     <div className="alert-item-badge">
-                      <span className="badge-tag tag-out">หมดสต็อก (0 {p.unit})</span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary ml-2"
-                        onClick={() => onNavigate('restock')}
-                      >
-                        รับเข้า
-                      </button>
-                    </div>
-                  </div>
-                ))}
-
-                {/* Low Stock (Yellow) */}
-                {lowStockProducts.map((p) => (
-                  <div key={p.id} className="alert-item-card low-stock-border">
-                    <div className="alert-item-title flex items-center gap-2">
-                      <ProductThumbnail product={p} size={36} />
-                      <div>
-                        <strong>{p.name}</strong>
-                        <div className="text-muted text-xs font-mono">{p.barcode || 'ไม่มีบาร์โค้ด'}</div>
-                      </div>
-                    </div>
-                    <div className="alert-item-badge">
-                      <span className="badge-tag tag-low">
-                        เหลือ {p.isWeighted ? (Number(p.stock) || 0).toFixed(3) : (Number(p.stock) || 0)} {p.unit} (จุดเตือน {p.minStockAlert})
+                      <span className={`status-pill ${p.stock <= 0 ? 'status-out' : 'status-low'}`}>
+                        {p.stock <= 0
+                          ? `หมด (0 ${p.unit})`
+                          : `เหลือ ${p.isWeighted ? Number(p.stock).toFixed(3) : p.stock} ${p.unit}`}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary ml-2"
-                        onClick={() => onNavigate('restock')}
-                      >
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('restock')}>
                         รับเข้า
                       </button>
                     </div>
@@ -233,90 +413,84 @@ export function DashboardView({ onNavigate }) {
           </div>
         </div>
 
-        {/* Fresh Produce & Meat Monitor */}
-        <div className="dashboard-panel fresh-panel">
+        {/* Best Sellers OR Recent Sales */}
+        <div className="dashboard-panel">
           <div className="panel-header">
             <div className="flex items-center gap-2">
-              <Sparkles className="text-accent" size={22} />
-              <h3>ของสด & เนื้อสัตว์ & ผัก (ตรวจสอบความสด)</h3>
+              <TrendingUp className="text-primary" size={19} />
+              <h3>{monthStats.topByRevenue.length > 0 ? 'สินค้าขายดีเดือนนี้' : 'รายการขายล่าสุด'}</h3>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onNavigate('inventory')}
-            >
-              ดูสต็อกทั้งหมด <ArrowRight size={16} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('reports')}>
+              <span>ดูทั้งหมด</span>
+              <ArrowRight size={14} />
             </button>
           </div>
-
           <div className="panel-body">
-            <div className="fresh-items-list">
-              {freshProduceProducts.slice(0, 6).map((item) => (
-                <div key={item.id} className="fresh-item-card">
-                  <div className="flex items-center gap-3">
-                    <ProductThumbnail product={item} size={42} />
-                    <div>
-                      <h4 className="font-medium">{item.name}</h4>
-                      <p className="text-xs text-muted">
-                        ราคาขาย: <strong>{(Number(item.sellPrice) || 0).toFixed(2)} ฿/{item.unit}</strong>
-                      </p>
+            {monthStats.topByRevenue.length > 0 ? (
+              <div className="top-products-list">
+                {monthStats.topByRevenue.slice(0, 5).map((p, idx) => (
+                  <div key={idx} className="top-prod-row">
+                    <div className="top-rank-badge">{idx + 1}</div>
+                    <div className="flex-1 min-w-0">
+                      <strong className="block truncate">{p.name}</strong>
+                      <span className="block text-xs text-muted">
+                        ขายออก {p.qtySold} {p.unit} · กำไร {p.hasCost ? `${formatSatang(p.profitSatang)} ฿` : 'ยังไม่กรอกทุน'}
+                      </span>
                     </div>
+                    <strong className="tabular-nums text-primary whitespace-nowrap">
+                      {formatSatang(p.revenueSatang)} ฿
+                    </strong>
                   </div>
-                  <div className="text-right">
-                    <span className="text-sm font-bold text-accent">
-                      {item.isWeighted ? `${(Number(item.stock) || 0).toFixed(3)} กก.` : `${(Number(item.stock) || 0)} ${item.unit}`}
-                    </span>
-                    <p className="text-xs text-muted">
-                      เตือนหมดอายุ: {item.expiryDaysAlert || 2} วัน
-                    </p>
+                ))}
+              </div>
+            ) : recentSales.length > 0 ? (
+              <div className="top-products-list">
+                {recentSales.map((s) => (
+                  <div key={s.id} className="top-prod-row">
+                    <div className="min-w-0 flex-1">
+                      <strong className="block font-mono">{s.billNumber}</strong>
+                      <span className="block text-xs text-muted">
+                        {new Date(s.createdAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })}
+                      </span>
+                    </div>
+                    <strong className="tabular-nums text-primary">{Number(s.total).toFixed(2)} ฿</strong>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-alert-message">
+                <ShoppingCart size={28} className="text-muted" />
+                <p>ยังไม่มีรายการขายวันนี้</p>
+                <button type="button" className="btn btn-secondary btn-sm mt-1" onClick={() => onNavigate('pos')}>
+                  เปิดหน้าขายสินค้า
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Quick Navigation Action Grid */}
+      {/* Quick Action Shortcuts */}
       <div className="dashboard-shortcuts-grid">
-        <button
-          type="button"
-          className="shortcut-card"
-          onClick={() => onNavigate('pos')}
-        >
-          <ShoppingCart size={24} className="text-primary" />
-          <span className="shortcut-title">หน้าขาย (POS)</span>
-          <span className="shortcut-desc">ยิงบาร์โค้ด & ชั่งน้ำหนัก</span>
+        <button type="button" className="shortcut-card" onClick={() => onNavigate('pos')}>
+          <ShoppingCart size={20} className="text-primary" />
+          <span className="shortcut-title">หน้าขายสินค้า</span>
+          <span className="shortcut-desc">คิดเงินและสแกนบาร์โค้ด</span>
         </button>
-
-        <button
-          type="button"
-          className="shortcut-card"
-          onClick={() => onNavigate('restock')}
-        >
-          <PlusCircle size={24} className="text-success" />
-          <span className="shortcut-title">รับของเข้าสต็อก</span>
-          <span className="shortcut-desc">เติมสินค้า & ปรับราคาทุน</span>
+        <button type="button" className="shortcut-card" onClick={() => onNavigate('restock')}>
+          <PlusCircle size={20} className="text-success" />
+          <span className="shortcut-title">รับของเข้า</span>
+          <span className="shortcut-desc">เติมสต็อกและคำนวณต้นทุน</span>
         </button>
-
-        <button
-          type="button"
-          className="shortcut-card"
-          onClick={() => onNavigate('stockAudit')}
-        >
-          <Layers size={24} className="text-warning" />
-          <span className="shortcut-title">นับสต็อกบนชั้น</span>
-          <span className="shortcut-desc">ตรวจนับของจริง & ปรับยอด</span>
+        <button type="button" className="shortcut-card" onClick={() => onNavigate('stockAudit')}>
+          <Layers size={20} className="text-warning" />
+          <span className="shortcut-title">ตรวจนับสินค้า</span>
+          <span className="shortcut-desc">นับของจริงและบันทึกส่วนต่าง</span>
         </button>
-
-        <button
-          type="button"
-          className="shortcut-card"
-          onClick={() => onNavigate('reports')}
-        >
-          <FileText size={24} className="text-info" />
-          <span className="shortcut-title">รายงาน & ปิดกะ</span>
-          <span className="shortcut-desc">นับเงินลิ้นชัก & ตรวจยอด</span>
+        <button type="button" className="shortcut-card" onClick={() => onNavigate('reports')}>
+          <FileText size={20} className="text-primary" />
+          <span className="shortcut-title">ดูกำไรและปิดกะ</span>
+          <span className="shortcut-desc">สรุปการเงินและนับเงินลิ้นชัก</span>
         </button>
       </div>
     </div>

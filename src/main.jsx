@@ -1,8 +1,10 @@
-import React, { StrictMode, Component } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.jsx'
-import { StoreProvider } from './context/StoreContext'
+import React, { StrictMode, Component } from 'react';
+import { createRoot } from 'react-dom/client';
+import './index.css';
+import './styles/paruay-pro.css';
+import App from './App.jsx';
+import { AuthProvider } from './context/AuthContext';
+import { StoreProvider } from './context/StoreContext';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -15,71 +17,62 @@ class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    console.error('App Uncaught Error Boundary caught:', error, errorInfo);
+    console.error('PARUAY ErrorBoundary caught:', error, errorInfo);
   }
 
   handleReload = () => {
     window.location.href = '/';
   };
 
-  handleResetAndReload = () => {
-    try {
-      localStorage.removeItem('paruay_pos_cart');
-    } catch (_) {}
-    window.location.href = '/';
-  };
-
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{
-          minHeight: '100dvh',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '2rem',
-          textAlign: 'center',
-          background: '#f5f5f7',
-          color: '#111827',
-          fontFamily: "'Prompt', sans-serif"
-        }}>
-          <img src="/logo.png" alt="พารวย" style={{ width: '80px', height: '80px', marginBottom: '1rem', borderRadius: '50%' }} />
-          <h2 style={{ fontSize: '1.5rem', fontWeight: 700, marginBottom: '0.5rem', color: '#dc2626' }}>
-            เกิดข้อผิดพลาดชั่วคราว
-          </h2>
-          <p style={{ color: '#4b5563', maxWidth: '420px', marginBottom: '1.5rem', fontSize: '0.95rem' }}>
-            ระบบได้บันทึกความปลอดภัยของข้อมูลไว้แล้ว สามารถกดปุ่มด้านล่างเพื่อกลับสู่หน้าขายได้ทันที
-          </p>
-          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+        <div
+          style={{
+            minHeight: '100dvh',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '2rem',
+            textAlign: 'center',
+            background: '#F7F8FA',
+            color: '#171717',
+            fontFamily: "'IBM Plex Sans Thai', 'Inter', sans-serif",
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFFFF',
+              padding: '2rem',
+              borderRadius: '12px',
+              border: '1px solid #E5E7EB',
+              maxWidth: '420px',
+              width: '100%',
+            }}
+          >
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 700, marginBottom: '0.5rem', color: '#C62828' }}>
+              เกิดข้อผิดพลาดในการแสดงผล
+            </h2>
+            <p style={{ fontSize: '0.9rem', color: '#626873', marginBottom: '1.25rem' }}>
+              ข้อมูลสินค้าและประวัติการขายของคุณยังปลอดภัยในเครื่อง กดโหลดหน้าใหม่เพื่อทำงานต่อได้ทันที
+            </p>
             <button
+              type="button"
               onClick={this.handleReload}
               style={{
-                background: '#dc2626',
-                color: '#ffffff',
+                width: '100%',
+                minHeight: '44px',
+                background: '#C62828',
+                color: '#FFFFFF',
                 border: 'none',
-                borderRadius: '12px',
-                padding: '0.75rem 1.5rem',
-                fontSize: '1rem',
+                borderRadius: '8px',
                 fontWeight: 600,
-                cursor: 'pointer'
+                fontSize: '0.95rem',
+                cursor: 'pointer',
               }}
             >
-              🔄 รีเฟรชกลับหน้าขาย
-            </button>
-            <button
-              onClick={this.handleResetAndReload}
-              style={{
-                background: '#ffffff',
-                color: '#4b5563',
-                border: '1px solid #d1d5db',
-                borderRadius: '12px',
-                padding: '0.75rem 1.25rem',
-                fontSize: '0.9rem',
-                cursor: 'pointer'
-              }}
-            >
-              ล้างบิลที่ค้างอยู่แล้วเริ่มใหม่
+              โหลดหน้าใหม่
             </button>
           </div>
         </div>
@@ -89,13 +82,21 @@ class ErrorBoundary extends Component {
   }
 }
 
+// Register PWA Service Worker for Offline-First capability
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
-      <StoreProvider>
-        <App />
-      </StoreProvider>
+      <AuthProvider>
+        <StoreProvider>
+          <App />
+        </StoreProvider>
+      </AuthProvider>
     </ErrorBoundary>
-  </StrictMode>,
-)
-
+  </StrictMode>
+);

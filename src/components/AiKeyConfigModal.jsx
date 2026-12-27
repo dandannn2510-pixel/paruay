@@ -20,8 +20,12 @@ import {
 } from '../utils/aiVisionScanner';
 import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
 
-export function AiKeyConfigModal({ isOpen, onClose, onKeySaved }) {
-  if (!isOpen) return null;
+export function AiKeyConfigModal(props) {
+  if (!props.isOpen) return null;
+  return <AiKeyConfigModalInner {...props} />;
+}
+
+function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
 
   const [keyInput, setKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);

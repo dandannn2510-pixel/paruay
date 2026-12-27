@@ -73,9 +73,9 @@ export function StockAuditView() {
     <div className="audit-layout animate-fade-in">
       <div className="section-header">
         <div>
-          <h2>📋 ตรวจนับสต็อกบนชั้น (Physical Stock Audit)</h2>
+          <h2>ตรวจนับสินค้า</h2>
           <p className="section-subtitle">
-            เดินสแกนของจริงบนชั้นวาง นับจำนวนจริง แล้วระบบจะคำนวณส่วนต่างและปรับยอดให้ตรง
+            สแกนสินค้าบนชั้นวาง กรอกจำนวนที่นับได้จริง แล้วระบบจะคำนวณส่วนต่างและปรับยอดให้ตรง
           </p>
         </div>
       </div>

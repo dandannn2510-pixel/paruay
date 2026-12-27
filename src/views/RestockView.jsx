@@ -124,7 +124,7 @@ export function RestockView({ onNavigate }) {
     <div className="restock-layout animate-fade-in">
       <div className="section-header">
         <div>
-          <h2>📥 รับสินค้าเข้าสต็อก (Restock Inward)</h2>
+          <h2>รับของเข้าสต็อก</h2>
           <p className="section-subtitle">
             สแกนหรือเลือกสินค้า ระบุจำนวน ราคาทุน และวันหมดอายุเพื่อเติมของเข้าคลัง
           </p>
@@ -245,8 +245,8 @@ export function RestockView({ onNavigate }) {
             </div>
 
             {unitMultiplier > 1 && (
-              <p className="text-xs text-accent mb-3">
-                ⚡ ระบบจะแปลงเป็น: <strong>{Number((parseFloat(qtyInput || 0) * unitMultiplier).toFixed(3))} {selectedProduct?.unit}</strong> เข้าสต็อก
+              <p className="text-xs text-primary mb-3">
+                ระบบจะแปลงเป็น: <strong>{Number((parseFloat(qtyInput || 0) * unitMultiplier).toFixed(3))} {selectedProduct?.unit}</strong> เข้าสต็อก
               </p>
             )}
 

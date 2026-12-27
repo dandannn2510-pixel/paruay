@@ -3,8 +3,12 @@ import { PauseCircle, PlayCircle, Trash2, X, Clock, ShoppingCart } from 'lucide-
 import { useStore } from '../context/StoreContext';
 import { playClickSound } from '../utils/sound';
 
-export function ParkedBillsModal({ isOpen, onClose }) {
-  if (!isOpen) return null;
+export function ParkedBillsModal(props) {
+  if (!props.isOpen) return null;
+  return <ParkedBillsModalInner {...props} />;
+}
+
+function ParkedBillsModalInner({ onClose }) {
 
   const { parkedBills, restoreParkedBill, deleteParkedBill } = useStore();
 

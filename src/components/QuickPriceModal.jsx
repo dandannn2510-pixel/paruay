@@ -4,8 +4,12 @@ import { useStore } from '../context/StoreContext';
 import { ProductThumbnail } from './ProductThumbnail';
 import { playClickSound, playCashRegisterChime } from '../utils/sound';
 
-export function QuickPriceModal({ product, isOpen, onClose }) {
-  if (!isOpen || !product) return null;
+export function QuickPriceModal(props) {
+  if (!props.isOpen || !props.product) return null;
+  return <QuickPriceModalInner {...props} />;
+}
+
+function QuickPriceModalInner({ product, onClose }) {
 
   const { updateProductPrice } = useStore();
 

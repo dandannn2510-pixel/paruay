@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Search,
   Camera,
@@ -8,17 +8,16 @@ import {
   Minus,
   Trash2,
   PauseCircle,
-  PlayCircle,
   CheckCircle2,
   Scale,
   Sparkles,
   ArrowRight,
   RotateCcw,
-  UserCheck,
   Menu,
-  DollarSign,
   Edit,
   Smartphone,
+  Printer,
+  Package,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useHardwareScanner } from '../hooks/useHardwareScanner';
@@ -31,8 +30,10 @@ import { ParkedBillsModal } from '../components/ParkedBillsModal';
 import { EasyAddProductModal } from '../components/EasyAddProductModal';
 import { TwoShotAddProductModal } from '../components/TwoShotAddProductModal';
 import { QuickPriceModal } from '../components/QuickPriceModal';
+import { ReceiptModal } from '../components/ReceiptModal';
 import { getProductPhotoUrl, handleImageFallback } from '../utils/imageUtils';
-import { playScanBeep, playErrorBuzz, playClickSound, playCashRegisterChime } from '../utils/sound';
+import { playErrorBuzz, playClickSound, playCashRegisterChime } from '../utils/sound';
+import { bahtToSatang, formatSatang, formatStockWithPacks } from '../utils/money';
 import {
   getOrCreatePairCode,
   generateNewPairCode,
@@ -45,9 +46,6 @@ export function PosView({ onOpenMenu }) {
     categories,
     cart,
     parkedBills,
-    userRole,
-    settings,
-    setUserRole,
     addToCart,
     updateCartItemQty,
     removeFromCart,
@@ -57,77 +55,104 @@ export function PosView({ onOpenMenu }) {
     addProduct,
   } = useStore();
 
-  // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [quickFilter, setQuickFilter] = useState('all'); // 'all' | 'bestseller'
   const searchInputRef = useRef(null);
 
-  // Modals state
+  // Modals
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const [isWeightModalOpen, setIsWeightModalOpen] = useState(false);
   const [selectedWeightProduct, setSelectedWeightProduct] = useState(null);
-
   const [isUnregisteredModalOpen, setIsUnregisteredModalOpen] = useState(false);
   const [unregisteredBarcode, setUnregisteredBarcode] = useState('');
-
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isParkedModalOpen, setIsParkedModalOpen] = useState(false);
   const [isEasyAddOpen, setIsEasyAddOpen] = useState(false);
   const [isTwoShotOpen, setIsTwoShotOpen] = useState(false);
   const [editingPriceProduct, setEditingPriceProduct] = useState(null);
-
-  // Cheerful checkout success toast (replaces receipt modal)
+  const [receiptSale, setReceiptSale] = useState(null);
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(null);
 
-  // Remote Handheld Scanner Bridge
+  // Remote Handheld Scanner
   const [pairCode, setPairCode] = useState(getOrCreatePairCode);
   const [isRemotePairModalOpen, setIsRemotePairModalOpen] = useState(false);
   const [remoteClientStatus, setRemoteClientStatus] = useState({ connected: false });
   const [recentRemoteScans, setRecentRemoteScans] = useState([]);
   const hostServiceRef = useRef(null);
 
-  // Mobile cart drawer expand state
+  // Mobile cart bottom sheet
   const [isMobileCartExpanded, setIsMobileCartExpanded] = useState(false);
 
-  // Cart totals
-  const cartSubtotal = cart.reduce((sum, item) => sum + (Number(item?.subtotal) || 0), 0);
-  const cartTotalItems = cart.reduce((sum, item) => sum + (item?.isWeighted ? 1 : (Number(item?.qty) || 1)), 0);
+  const cartSubtotalSatang = cart.reduce(
+    (sum, item) => sum + (item?.subtotalSatang ?? bahtToSatang(item?.subtotal || 0)),
+    0
+  );
+  const cartTotalItems = cart.reduce(
+    (sum, item) => sum + (item?.isWeighted ? 1 : Number(item?.qty) || 1),
+    0
+  );
 
-  // Handle scanned barcode (from Camera or Hardware Scanner)
-  const handleBarcodeScanned = (scannedCode) => {
-    if (!scannedCode) return;
-    const cleanCode = String(scannedCode).trim();
+  // Barcode scan handler (checks BOTH base barcode AND pack/unit barcodes!)
+  const handleBarcodeScanned = useCallback(
+    (scannedCode) => {
+      if (!scannedCode) return;
+      const cleanCode = String(scannedCode).trim();
 
-    const matched = products.find(
-      (p) => p.active && String(p.barcode).trim() === cleanCode
-    );
-
-    if (matched) {
-      if (matched.isWeighted || matched.type === 'fresh' || matched.type === 'raw_bulk') {
-        setSelectedWeightProduct(matched);
-        setIsWeightModalOpen(true);
-      } else {
-        addToCart(matched, { quantity: 1 });
+      for (const p of products) {
+        if (p.active === false) continue;
+        if (String(p.barcode || '').trim() === cleanCode) {
+          if (p.isWeighted || p.type === 'fresh' || p.type === 'raw_bulk') {
+            setSelectedWeightProduct(p);
+            setIsWeightModalOpen(true);
+          } else {
+            addToCart(p, { quantity: 1 });
+          }
+          return;
+        }
+        if (Array.isArray(p.units)) {
+          const matchedUnit = p.units.find((u) => String(u.barcode || '').trim() === cleanCode);
+          if (matchedUnit) {
+            addToCart(p, { quantity: 1, selectedUnit: matchedUnit });
+            return;
+          }
+        }
       }
-    } else {
+
       playErrorBuzz();
       setUnregisteredBarcode(cleanCode);
       setIsUnregisteredModalOpen(true);
-    }
-  };
+    },
+    [products, addToCart]
+  );
 
-  // Initialize Remote Scanner Host Bridge (Supabase Realtime)
+  // Keyboard shortcuts: F2 search, F4 park bill, F9 checkout
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'F4' && cart.length > 0) {
+        e.preventDefault();
+        parkBill();
+      } else if (e.key === 'F9' && cart.length > 0) {
+        e.preventDefault();
+        setIsPaymentModalOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cart.length, parkBill]);
+
+  // Remote Scanner Host Bridge
   useEffect(() => {
     const host = createScannerHost({
       pairCode,
-      onClientStatusChange: (status) => {
-        setRemoteClientStatus(status);
-      },
+      onClientStatusChange: (status) => setRemoteClientStatus(status),
       onBarcodeReceived: (scannedCode) => {
         const clean = String(scannedCode).trim();
-        const matched = products.find((p) => p.active && String(p.barcode).trim() === clean);
+        const matched = products.find((p) => p.active !== false && String(p.barcode).trim() === clean);
         handleBarcodeScanned(clean);
-
         const timeStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
         setRecentRemoteScans((prev) => [
           {
@@ -138,7 +163,6 @@ export function PosView({ onOpenMenu }) {
           },
           ...prev.slice(0, 19),
         ]);
-
         return {
           productName: matched?.name || 'รับรหัสแล้ว',
           price: matched?.sellPrice || 0,
@@ -146,7 +170,6 @@ export function PosView({ onOpenMenu }) {
         };
       },
     });
-
     hostServiceRef.current = host;
     return () => {
       if (hostServiceRef.current) {
@@ -154,124 +177,82 @@ export function PosView({ onOpenMenu }) {
         hostServiceRef.current = null;
       }
     };
-  }, [pairCode, products, cartTotalItems]);
+  }, [pairCode, products, cartTotalItems, handleBarcodeScanned]);
 
-  const handleGenerateNewPairCode = () => {
-    const newCode = generateNewPairCode();
-    setPairCode(newCode);
-  };
+  useHardwareScanner((code) => handleBarcodeScanned(code));
 
-  // Hardware Barcode Scanner listener (USB / Bluetooth gun)
-  useHardwareScanner((code) => {
-    handleBarcodeScanned(code);
-  });
-
-  // Handle user tapping on product card
-  const handleProductClick = (product) => {
+  const handleProductClick = (product, selectedUnit = null) => {
     playClickSound();
-    if (product.isWeighted || product.type === 'fresh' || product.type === 'raw_bulk') {
+    if (!selectedUnit && (product.isWeighted || product.type === 'fresh' || product.type === 'raw_bulk')) {
       setSelectedWeightProduct(product);
       setIsWeightModalOpen(true);
     } else {
-      addToCart(product, { quantity: 1 });
+      addToCart(product, { quantity: 1, selectedUnit });
     }
   };
 
-  // Filter products by category and search
   const filteredProducts = products.filter((p) => {
-    if (!p.active) return false;
-    const matchesCategory =
-      selectedCategory === 'all' || p.categoryId === selectedCategory;
+    if (p.active === false) return false;
+    const matchesCategory = selectedCategory === 'all' || p.categoryId === selectedCategory;
+    const matchesQuick = quickFilter === 'all' || Boolean(p.isBestSeller);
     const q = searchQuery.toLowerCase().trim();
     const matchesSearch =
       !q ||
       p.name.toLowerCase().includes(q) ||
-      (p.barcode && p.barcode.toLowerCase().includes(q));
-    return matchesCategory && matchesSearch;
+      (p.barcode && String(p.barcode).toLowerCase().includes(q)) ||
+      (Array.isArray(p.units) && p.units.some((u) => String(u.barcode || '').toLowerCase().includes(q)));
+    return matchesCategory && matchesQuick && matchesSearch;
   });
 
-  // Quick sale of unregistered item
-  const handleQuickUnregisteredSale = (saleData) => {
-    addToCart(null, {
-      isUnregistered: true,
-      customName: saleData.customName,
-      customPrice: saleData.customPrice,
-      customCost: saleData.customCost,
-      quantity: saleData.quantity,
-      barcode: saleData.barcode,
-    });
-  };
-
-  // Register brand new product from unregistered modal
-  const handleRegisterNewProduct = (productData) => {
-    const newProd = addProduct(productData);
-    addToCart(newProd, { quantity: 1 });
-  };
-
-  // Complete checkout (receipt modal removed per user instruction)
   const handleCompleteSale = (paymentData) => {
-    try {
-      const saleResult = checkoutSale(paymentData);
-      if (saleResult) {
-        playCashRegisterChime();
-        setCheckoutSuccessToast({
-          billNumber: saleResult.billNumber,
-          total: Number(saleResult.total) || 0,
-          paymentMethod: saleResult.paymentMethod,
-          change: Number(saleResult.change) || 0,
-        });
-        setIsMobileCartExpanded(false);
-        setTimeout(() => {
-          setCheckoutSuccessToast(null);
-        }, 4000);
-      }
-      return saleResult;
-    } catch (err) {
-      console.error('Checkout error:', err);
-      alert('เกิดข้อผิดพลาดในการบันทึกบิล กรุณาลองใหม่อีกครั้ง');
-      return null;
-    }
-  };
-
-  // Quick parking of current bill
-  const handleParkBill = () => {
-    if (cart.length === 0) return;
-    playClickSound();
-    const success = parkBill();
-    if (success) {
+    const saleResult = checkoutSale(paymentData);
+    if (saleResult) {
+      playCashRegisterChime();
+      setCheckoutSuccessToast({
+        sale: saleResult,
+        billNumber: saleResult.billNumber,
+        totalSatang: saleResult.totalSatang,
+        changeSatang: saleResult.changeSatang || 0,
+      });
       setIsMobileCartExpanded(false);
+      setTimeout(() => setCheckoutSuccessToast(null), 5000);
     }
+    return saleResult;
   };
 
   return (
     <div className="pos-layout">
-      {/* Toast Alert when Sale Completes */}
       {checkoutSuccessToast && (
-        <div className="floating-sale-toast animate-slide-up">
-          <CheckCircle2 size={24} className="text-white" />
-          <div className="toast-content">
-            <h4 className="font-bold">ชำระเงินเรียบร้อยแล้ว!</h4>
-            <p className="text-xs">
-              ยอด {(Number(checkoutSuccessToast.total) || 0).toFixed(2)} บาท{' '}
-              {checkoutSuccessToast.change > 0 && `(เงินทอน ${(Number(checkoutSuccessToast.change) || 0).toFixed(2)} ฿)`}
+        <div className="floating-sale-toast">
+          <CheckCircle2 size={22} />
+          <div className="toast-content flex-1">
+            <h4 className="font-bold">บันทึกการขายแล้ว</h4>
+            <p className="text-xs tabular-nums">
+              ยอด {formatSatang(checkoutSuccessToast.totalSatang)} บาท
+              {checkoutSuccessToast.changeSatang > 0 && ` · เงินทอน ${formatSatang(checkoutSuccessToast.changeSatang)} ฿`}
             </p>
           </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setReceiptSale(checkoutSuccessToast.sale);
+              setCheckoutSuccessToast(null);
+            }}
+          >
+            <Printer size={14} />
+            <span>ใบเสร็จ</span>
+          </button>
         </div>
       )}
 
-      {/* LEFT/MAIN: Catalog & Scanner View */}
+      {/* LEFT: Catalog & Scanner */}
       <div className="pos-catalog-panel">
-        {/* Top Action Bar */}
         <div className="pos-top-bar">
           <div className="search-and-scan-group">
             {onOpenMenu && (
-              <button
-                type="button"
-                className="btn-menu-drawer"
-                onClick={onOpenMenu}
-                title="เปิดเมนูร้านค้า"
-              >
-                <Menu size={22} />
+              <button type="button" className="btn-menu-drawer hide-on-desktop" onClick={onOpenMenu} title="เปิดเมนู">
+                <Menu size={20} />
               </button>
             )}
 
@@ -281,7 +262,7 @@ export function PosView({ onOpenMenu }) {
                 ref={searchInputRef}
                 type="text"
                 className="pos-search-input"
-                placeholder="ค้นหาชื่อ หรือยิงบาร์โค้ด..."
+                placeholder="ค้นหาชื่อสินค้า หรือยิงบาร์โค้ด (F2)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -292,141 +273,100 @@ export function PosView({ onOpenMenu }) {
                 }}
               />
               {searchQuery && (
-                <button
-                  type="button"
-                  className="clear-search-btn"
-                  onClick={() => setSearchQuery('')}
-                >
-                  ✕
+                <button type="button" className="clear-search-btn" onClick={() => setSearchQuery('')} aria-label="ล้างคำค้น">
+                  X
                 </button>
               )}
             </div>
 
-            {/* Live Camera Scanner Button */}
-            <button
-              type="button"
-              className="btn btn-camera-scanner"
-              onClick={() => {
-                playClickSound();
-                setIsCameraOpen(true);
-              }}
-              title="เปิดกล้องสแกนบาร์โค้ดบนเครื่องนี้"
-            >
+            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsCameraOpen(true)} title="เปิดกล้องสแกนบาร์โค้ด">
               <Camera size={18} />
-              <span className="btn-text-responsive">เปิดกล้อง</span>
+              <span className="btn-text-responsive">สแกน</span>
             </button>
 
-            {/* Remote Phone Scanner Pair Button */}
             <button
               type="button"
-              className={`btn btn-remote-scanner ${remoteClientStatus.connected ? 'is-connected' : ''}`}
-              onClick={() => {
-                playClickSound();
-                setIsRemotePairModalOpen(true);
-              }}
-              title="เชื่อมต่อมือถือเป็นปืนสแกนเนอร์ไร้สาย (ข้อมูลจะเด้งมาที่หน้านี้ทันที)"
+              className={`btn btn-secondary btn-pos-tool ${remoteClientStatus.connected ? 'is-connected' : ''}`}
+              onClick={() => setIsRemotePairModalOpen(true)}
+              title="ใช้มือถือเป็นเครื่องสแกนไร้สาย"
             >
-              <Smartphone size={18} className={remoteClientStatus.connected ? 'text-emerald-400' : ''} />
-              <span className="btn-text-responsive">
-                {remoteClientStatus.connected ? 'มือถือเชื่อมแล้ว' : 'ต่อมือถือสแกน'}
-              </span>
-              {remoteClientStatus.connected && <span className="status-dot-pulse bg-emerald-400" />}
+              <Smartphone size={18} />
+              <span className="btn-text-responsive">{remoteClientStatus.connected ? 'เชื่อมแล้ว' : 'ต่อมือถือ'}</span>
             </button>
 
-            {/* Quick Add Product Button */}
-            <button
-              type="button"
-              className="btn btn-primary btn-sm font-bold"
-              onClick={() => {
-                playClickSound();
-                setIsEasyAddOpen(true);
-              }}
-              title="เพิ่มสินค้าใหม่เข้าร้านทันที"
-            >
+            <button type="button" className="btn btn-primary btn-pos-tool" onClick={() => setIsEasyAddOpen(true)} title="เพิ่มสินค้าใหม่">
               <Plus size={18} />
-              <span className="btn-text-responsive">+ สินค้า</span>
+              <span className="btn-text-responsive">เพิ่มสินค้า</span>
             </button>
 
-            {/* 2-Shot AI Add Product Button */}
-            <button
-              type="button"
-              className="btn btn-two-shot-trigger"
-              onClick={() => {
-                playClickSound();
-                setIsTwoShotOpen(true);
-              }}
-              title="ถ่าย 2 รูปเพิ่มสินค้า (1. รูปฉลากเพื่อเอาชื่อ + 2. รูปบาร์โค้ดเพื่อเอารหัส)"
-            >
-              <Sparkles size={17} className="two-shot-sparkle-icon" />
+            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsTwoShotOpen(true)} title="ถ่ายรูปฉลากและบาร์โค้ด">
+              <Sparkles size={17} />
               <span className="btn-text-responsive">ถ่าย 2 รูป</span>
             </button>
           </div>
 
-          {/* Parked bills badge bar */}
           {parkedBills.length > 0 && (
-            <div className="pos-header-badges">
-              <button
-                type="button"
-                className="badge-btn badge-parked"
-                onClick={() => setIsParkedModalOpen(true)}
-              >
-                <PauseCircle size={15} />
-                <span>บิลพัก ({parkedBills.length})</span>
-              </button>
-            </div>
+            <button type="button" className="badge-btn badge-parked" onClick={() => setIsParkedModalOpen(true)}>
+              <PauseCircle size={15} />
+              <span>บิลพัก ({parkedBills.length})</span>
+            </button>
           )}
         </div>
 
-        {/* Categories Bar */}
+        {/* Category Strip */}
         <div className="category-scroll-bar">
           <button
             type="button"
-            className={`cat-pill ${selectedCategory === 'all' ? 'active' : ''}`}
-            onClick={() => {
-              playClickSound();
-              setSelectedCategory('all');
-            }}
+            className={`cat-pill ${selectedCategory === 'all' && quickFilter === 'all' ? 'active' : ''}`}
+            onClick={() => { setSelectedCategory('all'); setQuickFilter('all'); }}
           >
-            ทั้งหมด ({products.length})
+            ทั้งหมด ({products.filter((p) => p.active !== false).length})
+          </button>
+          <button
+            type="button"
+            className={`cat-pill ${quickFilter === 'bestseller' ? 'active' : ''}`}
+            onClick={() => { setSelectedCategory('all'); setQuickFilter('bestseller'); }}
+          >
+            ขายประจำ
           </button>
           {categories.map((cat) => (
             <button
               key={cat.id}
               type="button"
               className={`cat-pill ${selectedCategory === cat.id ? 'active' : ''}`}
-              onClick={() => {
-                playClickSound();
-                setSelectedCategory(cat.id);
-              }}
+              onClick={() => { setSelectedCategory(cat.id); setQuickFilter('all'); }}
             >
-              {cat.icon} {cat.name}
+              {cat.name}
             </button>
           ))}
         </div>
 
-        {/* Product Cards Grid with Real Product Photos */}
+        {/* Product Grid */}
         <div className="product-grid-container">
           {filteredProducts.length === 0 ? (
             <div className="empty-catalog-message">
-              <Barcode size={44} className="text-muted" />
-              <p>ไม่พบสินค้าที่ตรงกับการค้นหา "{searchQuery}"</p>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm mt-2"
-                onClick={() => {
-                  setUnregisteredBarcode(searchQuery);
-                  setIsUnregisteredModalOpen(true);
-                }}
-              >
-                + ขายรายการนี้เป็นสินค้านอกคลัง
-              </button>
+              <Barcode size={40} className="text-muted" />
+              <p>{searchQuery ? `ยังไม่มีสินค้า "${searchQuery}" เพิ่มเข้าร้านเลยไหม?` : 'ยังไม่มีสินค้าในหมวดนี้'}</p>
+              <div className="flex gap-2 mt-2">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setUnregisteredBarcode(searchQuery);
+                    setIsUnregisteredModalOpen(true);
+                  }}
+                >
+                  เพิ่มหรือขายรายการนี้
+                </button>
+              </div>
             </div>
           ) : (
             <div className="product-cards-grid">
               {filteredProducts.map((p) => {
                 const isFresh = p.isWeighted || p.type === 'fresh' || p.type === 'raw_bulk';
-                const isLowStock = p.stock <= p.minStockAlert;
-                const isOutOfStock = p.stock <= 0;
+                const isLowStock = Number(p.stock) <= Number(p.minStockAlert || 5);
+                const isOutOfStock = Number(p.stock) <= 0;
+                const firstPack = Array.isArray(p.units) && p.units.length > 0 ? p.units[0] : null;
 
                 return (
                   <div
@@ -442,7 +382,6 @@ export function PosView({ onOpenMenu }) {
                         loading="lazy"
                         onError={(e) => handleImageFallback(e, p.categoryId)}
                       />
-
                       <div className="badge-group-overlay">
                         {isFresh && (
                           <span className="badge-tag tag-scale">
@@ -458,29 +397,42 @@ export function PosView({ onOpenMenu }) {
                     </div>
 
                     <div className="card-info">
-                      <h4 className="prod-name" title={p.name}>
-                        {p.name}
-                      </h4>
+                      <h4 className="prod-name" title={p.name}>{p.name}</h4>
                       <div className="prod-price-row">
-                        <span className="prod-price">
-                          {(Number(p.sellPrice) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
+                        <span className="prod-price tabular-nums">
+                          {Number(p.sellPrice || 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
                           <small className="unit-label"> ฿/{p.unit}</small>
                         </span>
                         <button
                           type="button"
                           className="btn-quick-price-edit"
-                          title="ปรับราคาด่วน"
+                          title="แก้ราคาเร็ว"
                           onClick={(e) => {
                             e.stopPropagation();
                             setEditingPriceProduct(p);
                           }}
                         >
-                          <Edit size={11} />
+                          <Edit size={12} />
                         </button>
                       </div>
-                      <span className="prod-stock-hint">
-                        เหลือ: {p.isWeighted ? (Number(p.stock) || 0).toFixed(3) : (Number(p.stock) || 0)}
+
+                      <span className="prod-stock-hint tabular-nums">
+                        เหลือ {formatStockWithPacks(p.stock, p.baseUnit || p.unit, firstPack?.unitName, firstPack?.conversionRate)}
                       </span>
+
+                      {firstPack && (
+                        <button
+                          type="button"
+                          className="btn-sell-pack-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleProductClick(p, firstPack);
+                          }}
+                        >
+                          <Package size={11} />
+                          <span>ขาย {firstPack.unitName} ({firstPack.sellPrice}฿)</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -490,37 +442,26 @@ export function PosView({ onOpenMenu }) {
         </div>
       </div>
 
-      {/* RIGHT/BOTTOM: Cart & Checkout Panel */}
+      {/* RIGHT / MOBILE BOTTOM SHEET: Cart & Checkout */}
       <div className={`pos-cart-panel ${isMobileCartExpanded ? 'mobile-expanded' : ''}`}>
-        {/* Cart Header */}
         <div className="cart-header">
           <div className="cart-header-title">
-            <ShoppingCart size={20} className="text-primary" />
-            <h3>รายการในบิล ({cart.length})</h3>
+            <ShoppingCart size={18} className="text-primary" />
+            <h3>รายการในบิล ({cartTotalItems})</h3>
           </div>
           <div className="cart-header-actions">
             {cart.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="cart-mini-action text-warning"
-                  onClick={handleParkBill}
-                  title="พักบิลนี้ไว้ก่อน"
-                >
-                  <PauseCircle size={16} />
+                <button type="button" className="cart-mini-action text-warning" onClick={() => { parkBill(); setIsMobileCartExpanded(false); }} title="พักบิล (F4)">
+                  <PauseCircle size={15} />
                   <span>พักบิล</span>
                 </button>
                 <button
                   type="button"
                   className="cart-mini-action text-danger"
-                  onClick={() => {
-                    if (confirm('ต้องการล้างรายการในบิลทั้งหมดใช่หรือไม่?')) {
-                      clearCart();
-                    }
-                  }}
-                  title="ล้างรายการ"
+                  onClick={() => { if (window.confirm('ล้างรายการในบิลทั้งหมด?')) clearCart(); }}
                 >
-                  <RotateCcw size={16} />
+                  <RotateCcw size={15} />
                   <span>ล้าง</span>
                 </button>
               </>
@@ -528,20 +469,19 @@ export function PosView({ onOpenMenu }) {
             <button
               type="button"
               className="mobile-cart-toggle-btn"
-              onClick={() => setIsMobileCartExpanded(!isMobileCartExpanded)}
+              onClick={() => setIsMobileCartExpanded((v) => !v)}
             >
-              {isMobileCartExpanded ? '▼ ปิดดูบิล' : '▲ ดูรายการ'}
+              {isMobileCartExpanded ? 'ซ่อนรายการ' : `ดูบิล (${cart.length})`}
             </button>
           </div>
         </div>
 
-        {/* Cart Items List */}
         <div className="cart-items-scroll">
           {cart.length === 0 ? (
             <div className="cart-empty-state">
-              <ShoppingCart size={40} className="text-muted" />
+              <ShoppingCart size={34} className="text-muted" />
               <p>ยังไม่มีสินค้าในบิล</p>
-              <small className="text-muted">แตะที่สินค้า หรือเปิดกล้องยิงบาร์โค้ดได้เลย</small>
+              <small className="text-muted">แตะสินค้าหรือสแกนบาร์โค้ดเพื่อเริ่มคิดเงิน</small>
             </div>
           ) : (
             <div className="cart-items-list">
@@ -550,67 +490,39 @@ export function PosView({ onOpenMenu }) {
                   <div className="cart-row-info">
                     <div className="cart-item-title-line">
                       <span className="item-name font-medium">{item.name}</span>
-                      {item.isUnregistered && (
-                        <span className="badge-tag tag-unreg">นอกคลัง</span>
-                      )}
-                      {item.isWeighted && (
-                        <span className="badge-tag tag-scale">ชั่ง นน.</span>
-                      )}
+                      {item.isUnregistered && <span className="badge-tag tag-unreg">นอกคลัง</span>}
+                      {item.isWeighted && <span className="badge-tag tag-scale">ชั่ง นน.</span>}
                     </div>
-                    <div className="cart-item-price-unit text-muted">
-                      @{(Number(item?.sellPrice) || 0).toFixed(2)} บาท/{item?.unit || 'ชิ้น'}
+                    <div className="cart-item-price-unit text-muted tabular-nums">
+                      @{Number(item.sellPrice || 0).toFixed(2)} ฿/{item.unit}
+                      {item.conversionRate > 1 && ` (ตัดสต็อก ${item.qtyBaseDeducted} ${item.baseUnit})`}
                     </div>
                   </div>
 
-                  {/* Quantity & Weight Controls */}
                   <div className="cart-row-controls">
-                    {item?.isWeighted ? (
-                      <div className="weighted-control-box">
-                        <span className="weighted-qty font-bold text-accent">
-                          {(Number(item?.qty) || 0).toFixed(3)} {item?.unit || 'กก.'}
-                        </span>
-                      </div>
+                    {item.isWeighted ? (
+                      <span className="weighted-qty font-bold tabular-nums">
+                        {Number(item.qty).toFixed(3)} {item.unit}
+                      </span>
                     ) : (
                       <div className="discrete-qty-stepper">
-                        <button
-                          type="button"
-                          className="qty-btn"
-                          onClick={() => {
-                            playClickSound();
-                            updateCartItemQty(item.cartItemId, item.qty - 1);
-                          }}
-                        >
-                          <Minus size={13} />
+                        <button type="button" className="qty-btn" onClick={() => updateCartItemQty(item.cartItemId, item.qty - 1)} aria-label="ลดจำนวน">
+                          <Minus size={14} />
                         </button>
-                        <span className="qty-number font-bold">{item.qty}</span>
-                        <button
-                          type="button"
-                          className="qty-btn"
-                          onClick={() => {
-                            playClickSound();
-                            updateCartItemQty(item.cartItemId, item.qty + 1);
-                          }}
-                        >
-                          <Plus size={13} />
+                        <span className="qty-number font-bold tabular-nums">{item.qty}</span>
+                        <button type="button" className="qty-btn" onClick={() => updateCartItemQty(item.cartItemId, item.qty + 1)} aria-label="เพิ่มจำนวน">
+                          <Plus size={14} />
                         </button>
                       </div>
                     )}
 
                     <div className="cart-row-subtotal">
-                      <span className="subtotal-amount font-bold">
-                        {(Number(item?.subtotal) || 0).toFixed(2)} ฿
+                      <span className="subtotal-amount font-bold tabular-nums">
+                        {formatSatang(item.subtotalSatang ?? bahtToSatang(item.subtotal))} ฿
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      className="cart-item-delete-btn"
-                      onClick={() => {
-                        playClickSound();
-                        removeFromCart(item.cartItemId);
-                      }}
-                      title="ลบรายการ"
-                    >
+                    <button type="button" className="cart-item-delete-btn" onClick={() => removeFromCart(item.cartItemId)} aria-label="ลบรายการ">
                       <Trash2 size={16} />
                     </button>
                   </div>
@@ -620,14 +532,11 @@ export function PosView({ onOpenMenu }) {
           )}
         </div>
 
-        {/* Cart Bottom Summary & Checkout Button */}
         <div className="cart-checkout-footer">
           <div className="cart-summary-line">
-            <span className="summary-label">ยอดรวม:</span>
-            <div className="summary-total-val">
-              <span className="amount-highlight">
-                {(Number(cartSubtotal) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
+            <span className="summary-label">ยอดรวม</span>
+            <div className="summary-total-val tabular-nums">
+              <span className="amount-highlight">{formatSatang(cartSubtotalSatang)}</span>
               <span className="curr"> บาท</span>
             </div>
           </div>
@@ -641,101 +550,46 @@ export function PosView({ onOpenMenu }) {
               setIsPaymentModalOpen(true);
             }}
           >
-            <span>คิดเงิน / ชำระ</span>
-            <span className="checkout-total-pill">
-              {(Number(cartSubtotal) || 0).toFixed(2)} ฿
-            </span>
-            <ArrowRight size={22} />
+            <span>เก็บเงิน (F9)</span>
+            <span className="checkout-total-pill tabular-nums">{formatSatang(cartSubtotalSatang)} ฿</span>
+            <ArrowRight size={20} />
           </button>
         </div>
       </div>
 
-      {/* --- MODALS --- */}
-
-      {/* 1. Weight & Price Calculator Modal */}
+      {/* Modals */}
       <WeightCalculatorModal
         product={selectedWeightProduct}
         isOpen={isWeightModalOpen}
-        onClose={() => {
-          setIsWeightModalOpen(false);
-          setSelectedWeightProduct(null);
-        }}
-        onConfirm={(payload) => {
-          addToCart(payload.product, {
-            weightInKg: payload.weightInKg,
-            priceTarget: payload.priceTarget,
-          });
-        }}
+        onClose={() => { setIsWeightModalOpen(false); setSelectedWeightProduct(null); }}
+        onConfirm={(payload) => addToCart(payload.product, { weightInKg: payload.weightInKg, priceTarget: payload.priceTarget })}
       />
-
-      {/* 2. Mobile Camera Barcode Scanner Modal */}
-      <CameraScannerModal
-        isOpen={isCameraOpen}
-        onClose={() => setIsCameraOpen(false)}
-        onDetected={(code) => {
-          handleBarcodeScanned(code);
-        }}
-      />
-
-      {/* 3. Unregistered Item Modal */}
+      <CameraScannerModal isOpen={isCameraOpen} onClose={() => setIsCameraOpen(false)} onDetected={handleBarcodeScanned} />
       <UnregisteredItemModal
         isOpen={isUnregisteredModalOpen}
         barcode={unregisteredBarcode}
-        onClose={() => {
-          setIsUnregisteredModalOpen(false);
-          setUnregisteredBarcode('');
-        }}
-        onQuickSale={handleQuickUnregisteredSale}
-        onRegisterNew={handleRegisterNewProduct}
+        onClose={() => { setIsUnregisteredModalOpen(false); setUnregisteredBarcode(''); }}
+        onQuickSale={(saleData) => addToCart(null, { isUnregistered: true, ...saleData })}
+        onRegisterNew={(productData) => { const p = addProduct(productData); if (p) addToCart(p, { quantity: 1 }); }}
       />
-
-      {/* 4. Payment Modal */}
-      <PaymentModal
-        isOpen={isPaymentModalOpen}
-        onClose={() => setIsPaymentModalOpen(false)}
-        onCompleteSale={handleCompleteSale}
-      />
-
-      {/* 5. Parked Bills Modal */}
-      <ParkedBillsModal
-        isOpen={isParkedModalOpen}
-        onClose={() => setIsParkedModalOpen(false)}
-      />
-
-      {/* 6. Easy Add Product Modal */}
-      <EasyAddProductModal
-        isOpen={isEasyAddOpen}
-        onClose={() => setIsEasyAddOpen(false)}
-        onOpenTwoShot={() => setIsTwoShotOpen(true)}
-      />
-
-      {/* 6.5. Two-Shot AI Add Product Modal */}
+      <PaymentModal isOpen={isPaymentModalOpen} onClose={() => setIsPaymentModalOpen(false)} onCompleteSale={handleCompleteSale} />
+      <ParkedBillsModal isOpen={isParkedModalOpen} onClose={() => setIsParkedModalOpen(false)} />
+      <EasyAddProductModal isOpen={isEasyAddOpen} onClose={() => setIsEasyAddOpen(false)} onOpenTwoShot={() => setIsTwoShotOpen(true)} />
       <TwoShotAddProductModal
         isOpen={isTwoShotOpen}
         onClose={() => setIsTwoShotOpen(false)}
-        onProductCreated={(newProd) => {
-          if (newProd && !newProd.isWeighted) {
-            addToCart(newProd, { quantity: 1 });
-          }
-        }}
+        onProductCreated={(newProd) => { if (newProd && !newProd.isWeighted) addToCart(newProd, { quantity: 1 }); }}
       />
-
-      {/* 7. Quick Price Modal */}
-      <QuickPriceModal
-        product={editingPriceProduct}
-        isOpen={Boolean(editingPriceProduct)}
-        onClose={() => setEditingPriceProduct(null)}
-      />
-
-      {/* 8. Remote Scanner Phone Pairing Modal */}
+      <QuickPriceModal product={editingPriceProduct} isOpen={Boolean(editingPriceProduct)} onClose={() => setEditingPriceProduct(null)} />
       <RemoteScannerPairModal
         isOpen={isRemotePairModalOpen}
         onClose={() => setIsRemotePairModalOpen(false)}
         pairCode={pairCode}
-        onGenerateNewCode={handleGenerateNewPairCode}
+        onGenerateNewCode={() => setPairCode(generateNewPairCode())}
         clientStatus={remoteClientStatus}
         recentRemoteScans={recentRemoteScans}
       />
+      <ReceiptModal sale={receiptSale} isOpen={Boolean(receiptSale)} onClose={() => setReceiptSale(null)} />
     </div>
   );
 }

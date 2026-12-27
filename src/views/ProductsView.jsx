@@ -206,42 +206,42 @@ export function ProductsView() {
     <div className="products-layout animate-fade-in">
       <div className="section-header">
         <div>
-          <h2>🏷️ จัดการรายการสินค้า (Products Catalog)</h2>
+          <h2>รายการสินค้า</h2>
           <p className="section-subtitle">
-            เพิ่ม, แก้ไข, ลบข้อมูลสินค้า และสร้างบาร์โค้ด EAN-13 ของสดประจำร้าน
+            เพิ่ม แก้ไข ลบข้อมูลสินค้า และสร้างบาร์โค้ดสำหรับของสดประจำร้าน
           </p>
         </div>
         <div className="header-actions">
           <button
             type="button"
-            className="btn btn-two-shot-trigger btn-large font-bold"
+            className="btn btn-secondary"
             onClick={() => {
               playClickSound();
               setIsTwoShotOpen(true);
             }}
-            title="ถ่าย 2 รูปเพื่อเพิ่มสินค้า: 1. รูปฉลากเพื่อเอาชื่อ + 2. รูปบาร์โค้ดเพื่อเอารหัส"
+            title="ถ่าย 2 รูปเพื่อเพิ่มสินค้า: รูปฉลากและรูปบาร์โค้ด"
           >
-            <Sparkles size={20} className="two-shot-sparkle-icon" />
-            <span>📸 ถ่าย 2 รูปเพิ่มด่วน (ฉลาก+บาร์โค้ด)</span>
+            <Camera size={17} />
+            <span>ถ่าย 2 รูปเพิ่มด่วน</span>
           </button>
           <button
             type="button"
-            className="btn btn-primary btn-large font-bold"
+            className="btn btn-primary"
             onClick={() => {
               playClickSound();
               setIsEasyAddOpen(true);
             }}
           >
-            <Plus size={20} />
-            <span>+ เพิ่มสินค้าใหม่</span>
+            <Plus size={18} />
+            <span>เพิ่มสินค้าใหม่</span>
           </button>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="btn btn-secondary"
             onClick={handleOpenAddModal}
-            title="สำหรับกรอกข้อมูลละเอียด หรือสินค้าบริการพิเศษ"
+            title="กรอกข้อมูลแบบละเอียด"
           >
-            <span>⚙️ แบบละเอียด</span>
+            <span>กรอกแบบละเอียด</span>
           </button>
         </div>
       </div>
@@ -267,7 +267,7 @@ export function ProductsView() {
           <option value="all">ทุกหมวดหมู่ ({products.length})</option>
           {categories.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.icon} {c.name}
+              {c.name}
             </option>
           ))}
         </select>
@@ -298,7 +298,7 @@ export function ProductsView() {
                   <div className="flex items-center gap-1.5">
                     <strong className="block">{p.name}</strong>
                     {p.active === false && (
-                      <span className="status-pill status-error text-xs">⏸️ เลิกขาย</span>
+                      <span className="status-pill status-error text-xs">พักการขาย</span>
                     )}
                   </div>
                   <span className="text-xs text-muted">

@@ -15,8 +15,12 @@ import {
 import { scanBarcodeFromImageFile, getBrowserBarcodeReader } from '../utils/barcodeScanner';
 import { playScanBeep, playClickSound, playErrorBuzz } from '../utils/sound';
 
-export function CameraScannerModal({ isOpen, onClose, onDetected }) {
-  if (!isOpen) return null;
+export function CameraScannerModal(props) {
+  if (!props.isOpen) return null;
+  return <CameraScannerModalInner {...props} />;
+}
+
+function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);

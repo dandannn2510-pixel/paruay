@@ -4,8 +4,12 @@ import { useStore } from '../context/StoreContext';
 import { FALLBACK_IMAGE_BY_CATEGORY, PRODUCT_IMAGE_PRESETS } from '../data/productPresets';
 import { playClickSound } from '../utils/sound';
 
-export function UnregisteredItemModal({ isOpen, barcode, onClose, onQuickSale, onRegisterNew }) {
-  if (!isOpen) return null;
+export function UnregisteredItemModal(props) {
+  if (!props.isOpen) return null;
+  return <UnregisteredItemModalInner {...props} />;
+}
+
+function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterNew }) {
 
   const { categories } = useStore();
   const [activeTab, setActiveTab] = useState('temp'); // 'temp' (ขายชั่วคราว) | 'register' (เพิ่มเข้าคลัง)

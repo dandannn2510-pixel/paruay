@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, lazy, Suspense } from 'react';
 import {
   ShoppingCart,
   LayoutDashboard,
@@ -8,261 +8,574 @@ import {
   Tag,
   FileText,
   Settings,
-  Store,
-  UserCheck,
-  ShieldAlert,
   Volume2,
   VolumeX,
   Menu,
   X,
-  ArrowLeft,
   ChevronRight,
   Smartphone,
+  Database,
+  MessageSquareText,
+  Users,
+  Store,
+  Shield,
+  LogOut,
+  Wifi,
+  WifiOff,
+  RotateCcw,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Calculator,
+  BookOpen,
 } from 'lucide-react';
+import { useAuth } from './context/AuthContext';
 import { useStore } from './context/StoreContext';
-import { PosView } from './views/PosView';
-import { DashboardView } from './views/DashboardView';
-import { InventoryView } from './views/InventoryView';
-import { RestockView } from './views/RestockView';
-import { StockAuditView } from './views/StockAuditView';
-import { ProductsView } from './views/ProductsView';
-import { ReportsView } from './views/ReportsView';
-import { SettingsView } from './views/SettingsView';
-import { MobileScannerView } from './views/MobileScannerView';
+import { canAccessView, ROLE_LABELS_TH, ROLES } from './utils/rbac';
 import { playClickSound } from './utils/sound';
 
+// Core eager views for instant first paint
+import { LandingView } from './views/LandingView';
+import { AuthView } from './views/AuthView';
+import { OnboardingView } from './views/OnboardingView';
+import { PosView } from './views/PosView';
+import { GettingStartedBanner, InteractiveGuideModal } from './components/FirstRunGuide';
+
+// Code-split secondary views to shrink main bundle size
+const DashboardView = lazy(() => import('./views/DashboardView').then((m) => ({ default: m.DashboardView })));
+const InventoryView = lazy(() => import('./views/InventoryView').then((m) => ({ default: m.InventoryView })));
+const RestockView = lazy(() => import('./views/RestockView').then((m) => ({ default: m.RestockView })));
+const StockAuditView = lazy(() => import('./views/StockAuditView').then((m) => ({ default: m.StockAuditView })));
+const ProductsView = lazy(() => import('./views/ProductsView').then((m) => ({ default: m.ProductsView })));
+const ProductHubView = lazy(() => import('./views/ProductHubView').then((m) => ({ default: m.ProductHubView })));
+const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ default: m.ReportsView })));
+const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
+const MobileScannerView = lazy(() => import('./views/MobileScannerView').then((m) => ({ default: m.MobileScannerView })));
+const AssistantView = lazy(() => import('./views/AssistantView').then((m) => ({ default: m.AssistantView })));
+const CustomersView = lazy(() => import('./views/CustomersView').then((m) => ({ default: m.CustomersView })));
+const OnlineStoreManageView = lazy(() => import('./views/OnlineShopView').then((m) => ({ default: m.OnlineStoreManageView })));
+const PublicOnlineShopView = lazy(() => import('./views/OnlineShopView').then((m) => ({ default: m.PublicOnlineShopView })));
+const FreeToolsView = lazy(() => import('./views/FreeToolsView').then((m) => ({ default: m.FreeToolsView })));
+const HelpCenterView = lazy(() => import('./views/HelpCenterView').then((m) => ({ default: m.HelpCenterView })));
+const SuperAdminView = lazy(() => import('./views/SuperAdminView').then((m) => ({ default: m.SuperAdminView })));
+
+function parseInitialRoute() {
+  if (typeof window === 'undefined') return { publicPage: 'landing', appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
+  const params = new URLSearchParams(window.location.search);
+  const path = window.location.pathname || '/';
+
+  // Support /shop/:slug or ?shop=slug
+  const shopPathMatch = path.match(/^\/shop\/([^/]+)/);
+  const shopSlug = params.get('shop') || (shopPathMatch ? decodeURIComponent(shopPathMatch[1]) : '');
+  if (shopSlug) {
+    return { publicPage: 'shop', appView: 'pos', pairCode: '', shopSlug, toolId: '' };
+  }
+
+  // Support /tools/:tool or ?view=tools
+  const toolPathMatch = path.match(/^\/tools(?:\/([^/]+))?/);
+  if (params.get('view') === 'tools' || toolPathMatch) {
+    return {
+      publicPage: 'tools',
+      appView: 'pos',
+      pairCode: '',
+      shopSlug: '',
+      toolId: params.get('tool') || toolPathMatch?.[1] || 'barcode-lookup',
+    };
+  }
+
+  if (params.get('view') === 'help') {
+    return { publicPage: 'help', appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
+  }
+
+  if (params.get('mode') === 'scanner' || params.has('scanner') || params.has('pair')) {
+    return {
+      publicPage: 'scanner_direct',
+      appView: 'mobileScanner',
+      pairCode: params.get('pair') || '',
+      shopSlug: '',
+      toolId: '',
+    };
+  }
+
+  return {
+    publicPage: 'landing',
+    appView: params.get('view') || 'pos',
+    pairCode: '',
+    shopSlug: '',
+    toolId: '',
+  };
+}
+
+function ViewFallback() {
+  return (
+    <div className="view-loading-skeleton">
+      <div className="skeleton-bar" />
+      <div className="skeleton-grid">
+        <div className="skeleton-card" />
+        <div className="skeleton-card" />
+        <div className="skeleton-card" />
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
-  const { settings, setSettings, userRole, setUserRole } = useStore();
-  const [currentView, setCurrentView] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('mode') === 'scanner' || params.has('scanner') || params.has('pair')) {
-        return 'mobileScanner';
-      }
-      if (params.get('view')) {
-        return params.get('view');
-      }
-    }
-    return 'pos';
-  });
+  const initial = parseInitialRoute();
+  const {
+    currentUser,
+    activeStore,
+    userStores,
+    isAuthenticated,
+    isDemoMode,
+    needsOnboarding,
+    enterDemoMode,
+    switchActiveStore,
+    signOut,
+  } = useAuth();
+  const {
+    settings,
+    setSettings,
+    userRole,
+    setUserRole,
+    isOnline,
+    pendingSyncCount,
+    resetDemoStore,
+  } = useStore();
+
+  const [publicPage, setPublicPage] = useState(initial.publicPage); // 'landing' | 'login' | 'signup' | 'tools' | 'help' | 'shop' | 'scanner_direct'
+  const [publicShopSlug, setPublicShopSlug] = useState(initial.shopSlug);
+  const [publicToolId, setPublicToolId] = useState(initial.toolId);
+  const [currentView, setCurrentView] = useState(initial.appView);
   const [isMenuDrawerOpen, setIsMenuDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
 
-  const urlPairCode = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('pair') || ''
-    : '';
+  // 1. Standalone Public Routes (Accessible WITHOUT login)
+  if (publicPage === 'scanner_direct') {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <MobileScannerView
+          initialPairCode={initial.pairCode}
+          onExit={() => setPublicPage('landing')}
+        />
+      </Suspense>
+    );
+  }
 
-  // Administrative / Secondary menu items
-  const menuItems = [
-    { id: 'pos', label: 'หน้าขายสินค้า (POS)', desc: 'ยิงบาร์โค้ด & ชั่งน้ำหนัก', icon: ShoppingCart, isPrimary: true },
-    { id: 'mobileScanner', label: '📱 ปืนสแกนมือถือ (ส่งเข้า iPad)', desc: 'ใช้มือถือเป็นเครื่องสแกนไร้สาย', icon: Smartphone },
-    { id: 'dashboard', label: 'ภาพรวม & เตือนสต็อก', desc: 'ยอดขายวันนี้ & ของใกล้หมด', icon: LayoutDashboard },
-    { id: 'inventory', label: 'คลังสินค้า & ปรับราคา', desc: 'ดูสต็อก & ปรับราคาของสด', icon: Package },
-    { id: 'restock', label: 'รับของเข้าสต็อก', desc: 'เติมสินค้า & บันทึกราคาทุน', icon: PlusCircle },
-    { id: 'stockAudit', label: 'ตรวจนับสต็อกบนชั้น', desc: 'นับของจริง & บันทึกส่วนต่าง', icon: Layers },
-    { id: 'products', label: 'จัดการรายการสินค้า', desc: 'เพิ่ม/แก้ไข & พิมพ์บาร์โค้ด', icon: Tag },
-    { id: 'reports', label: 'รายงานยอดขาย & ปิดกะ', desc: 'สรุปยอดเงิน & นับเงินลิ้นชัก', icon: FileText },
-    { id: 'settings', label: 'ตั้งค่าร้าน & รูป QR', desc: 'ป้าย QR ถาวร & รหัส PIN', icon: Settings },
+  if (publicPage === 'shop' && publicShopSlug) {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <PublicOnlineShopView
+          slug={publicShopSlug}
+          onBack={() => {
+            setPublicShopSlug('');
+            setPublicPage('landing');
+          }}
+        />
+      </Suspense>
+    );
+  }
+
+  if (publicPage === 'tools') {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <FreeToolsView
+          initialTool={publicToolId}
+          onBack={() => setPublicPage('landing')}
+          onStartSignup={() => setPublicPage('signup')}
+        />
+      </Suspense>
+    );
+  }
+
+  if (publicPage === 'help') {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <HelpCenterView
+          onBack={() => setPublicPage('landing')}
+          onStartSignup={() => setPublicPage('signup')}
+        />
+      </Suspense>
+    );
+  }
+
+  // 2. Unauthenticated User -> Landing Page or Auth View
+  if (!isAuthenticated) {
+    if (publicPage === 'login' || publicPage === 'signup') {
+      return (
+        <AuthView
+          initialMode={publicPage}
+          onBack={() => setPublicPage('landing')}
+          onEnterDemo={() => {
+            enterDemoMode(ROLES.STORE_OWNER);
+            setCurrentView('pos');
+          }}
+        />
+      );
+    }
+
+    return (
+      <LandingView
+        onStartSignup={() => setPublicPage('signup')}
+        onStartLogin={() => setPublicPage('login')}
+        onEnterDemo={() => {
+          enterDemoMode(ROLES.STORE_OWNER);
+          setCurrentView('pos');
+        }}
+        onOpenTools={() => {
+          setPublicToolId('barcode-lookup');
+          setPublicPage('tools');
+        }}
+        onOpenHelp={() => setPublicPage('help')}
+        onOpenPublicShop={(slug) => {
+          setPublicShopSlug(slug);
+          setPublicPage('shop');
+        }}
+      />
+    );
+  }
+
+  // 3. Authenticated User without a Store -> 4-Step Store Onboarding
+  if (needsOnboarding) {
+    return (
+      <OnboardingView
+        onComplete={({ setupMethod }) => {
+          if (setupMethod === 'product_hub' || setupMethod === 'import_excel') {
+            setCurrentView('productHub');
+          } else {
+            setCurrentView('pos');
+          }
+          setIsGuideModalOpen(true);
+        }}
+      />
+    );
+  }
+
+  // 4. Authenticated Workspace (Real Store OR Isolated Demo Store)
+  const allMenuItems = [
+    { id: 'pos', label: 'หน้าขายสินค้า', desc: 'คิดเงินและสแกนบาร์โค้ด', icon: ShoppingCart, group: 'ขายหน้าร้าน' },
+    { id: 'mobileScanner', label: 'ปืนสแกนมือถือ', desc: 'สแกนไร้สายส่งเข้าจอขาย', icon: Smartphone, group: 'ขายหน้าร้าน' },
+    { id: 'dashboard', label: 'ภาพรวมร้าน', desc: 'ยอดขาย กำไร ของใกล้หมด', icon: LayoutDashboard, group: 'เจ้าของร้าน' },
+    { id: 'reports', label: 'รายงานและปิดกะ', desc: 'กำไร ค่าใช้จ่าย นับเงินกะ', icon: FileText, group: 'เจ้าของร้าน' },
+    { id: 'assistant', label: 'ผู้ช่วยพารวย', desc: 'ถามยอดขายและของควรสั่งเพิ่ม', icon: MessageSquareText, group: 'เจ้าของร้าน' },
+    { id: 'inventory', label: 'คลังและสต็อก', desc: 'ดูยอดคงเหลือและปรับราคา', icon: Package, group: 'สินค้าและสต็อก' },
+    { id: 'restock', label: 'รับของเข้า', desc: 'เติมสต็อกและคำนวณต้นทุน', icon: PlusCircle, group: 'สินค้าและสต็อก' },
+    { id: 'stockAudit', label: 'ตรวจนับสินค้า', desc: 'นับของจริงและปรับยอด', icon: Layers, group: 'สินค้าและสต็อก' },
+    { id: 'products', label: 'รายการสินค้า', desc: 'เพิ่ม แก้ไข พิมพ์บาร์โค้ด', icon: Tag, group: 'สินค้าและสต็อก' },
+    { id: 'productHub', label: 'คลังสินค้ากลาง', desc: 'ค้นหาบาร์โค้ดและนำเข้า CSV', icon: Database, group: 'สินค้าและสต็อก' },
+    { id: 'onlineStore', label: 'หน้าร้านออนไลน์', desc: 'ลิงก์สั่งของล่วงหน้าและ QR', icon: Store, group: 'เติบโตและลูกค้า' },
+    { id: 'customers', label: 'ลูกค้าและแต้ม', desc: 'สมาชิก สะสมแต้ม โปรโมชั่น', icon: Users, group: 'เติบโตและลูกค้า' },
+    { id: 'settings', label: 'ตั้งค่าร้าน', desc: 'QR พนักงาน แพ็กเกจ สำรองข้อมูล', icon: Settings, group: 'ระบบ' },
+    ...(currentUser?.isPlatformAdmin
+      ? [{ id: 'superAdmin', label: 'Super Admin', desc: 'จัดการแพลตฟอร์มกลาง', icon: Shield, group: 'ระบบ' }]
+      : []),
   ];
 
+  // RBAC Menu Filtering
+  const visibleMenuItems = allMenuItems.filter((item) =>
+    canAccessView(userRole, item.id, currentUser?.isPlatformAdmin)
+  );
+
+  // Enforce RBAC on active view
+  const safeView = canAccessView(userRole, currentView, currentUser?.isPlatformAdmin)
+    ? currentView
+    : visibleMenuItems[0]?.id || 'pos';
+
   const handleNavClick = (viewId) => {
+    if (!canAccessView(userRole, viewId, currentUser?.isPlatformAdmin)) return;
     playClickSound();
     setCurrentView(viewId);
     setIsMenuDrawerOpen(false);
   };
 
-  const toggleSound = () => {
-    setSettings((prev) => ({
-      ...prev,
-      soundEnabled: !prev.soundEnabled,
-    }));
-  };
-
-  const toggleRole = () => {
-    playClickSound();
-    setUserRole(userRole === 'owner' ? 'cashier' : 'owner');
-  };
-
   return (
     <div className="app-container">
+      {/* Isolated Demo Mode Banner */}
+      {isDemoMode && (
+        <div className="demo-top-banner" role="status">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="demo-banner-tag">ร้านตัวอย่าง</span>
+            <span>คุณกำลังทดลองใช้งานในร้านตัวอย่าง ข้อมูลแยกจากร้านค้าจริง</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => resetDemoStore()}
+            >
+              <RotateCcw size={13} />
+              <span>เริ่มทดลองใหม่</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => {
+                signOut();
+                setPublicPage('signup');
+              }}
+            >
+              สร้างร้านจริงฟรี
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Application Header */}
       <header className="app-header">
         <div className="header-left-group">
-          {currentView !== 'pos' ? (
-            <button
-              type="button"
-              className="btn-back-pos"
-              onClick={() => handleNavClick('pos')}
-              title="กลับไปหน้าขาย"
-            >
-              <ArrowLeft size={20} />
-              <span>หน้าขาย</span>
-            </button>
-          ) : (
-            <div className="header-brand" onClick={() => handleNavClick('pos')}>
-              <img src="/logo.png" alt="พารวย" className="brand-logo-img" />
-              <div className="brand-titles">
-                <h1 className="brand-name">พารวย</h1>
-                <span className="brand-tagline">ร้านนี้ดี ค้าขาย ร่ำรวย</span>
-              </div>
+          <button
+            type="button"
+            className="icon-tool-btn hide-on-mobile"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={sidebarCollapsed ? 'ขยายแถบเมนูซ้าย' : 'ย่อแถบเมนูซ้าย'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
+
+          <div className="header-brand" onClick={() => handleNavClick('pos')}>
+            <img src="/logo.png" alt="พารวย" className="brand-logo-img" />
+            <div className="brand-titles">
+              <h1 className="brand-name">{activeStore?.name || settings.shopName || 'พารวย'}</h1>
+              <span className="brand-tagline">
+                {ROLE_LABELS_TH[userRole] || 'เจ้าของร้าน'}
+              </span>
             </div>
+          </div>
+
+          <span className="header-page-title">
+            {visibleMenuItems.find((m) => m.id === safeView)?.label || 'หน้าขายสินค้า'}
+          </span>
+
+          {userStores.length > 1 && !isDemoMode && (
+            <select
+              className="form-control form-control-sm hide-on-mobile"
+              style={{ width: 'auto', maxWidth: '180px' }}
+              value={activeStore?.id || ''}
+              onChange={(e) => switchActiveStore(e.target.value)}
+              aria-label="สลับร้านค้า"
+            >
+              {userStores.map((st) => (
+                <option key={st.id} value={st.id}>{st.name}</option>
+              ))}
+            </select>
           )}
         </div>
 
-        {/* Current Screen Title if not in POS */}
-        {currentView !== 'pos' && (
-          <div className="header-screen-indicator">
-            <span className="screen-title-text">
-              {menuItems.find((m) => m.id === currentView)?.label}
-            </span>
-          </div>
-        )}
-
-        {/* Right Header Controls */}
         <div className="header-right-badges">
+          {/* Online / Offline Sync Indicator */}
+          <span
+            className={`sync-pill ${isOnline ? 'online' : 'offline'}`}
+            title={isOnline ? 'เชื่อมต่อออนไลน์แล้ว' : 'กำลังทำงานออฟไลน์ (บันทึกในเครื่อง)'}
+          >
+            {isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}
+            <span className="hide-on-mobile">
+              {!isOnline
+                ? 'ออฟไลน์'
+                : pendingSyncCount > 0
+                ? `รอซิงก์ ${pendingSyncCount}`
+                : 'พร้อมขาย'}
+            </span>
+          </span>
+
+          {/* Quick Guide / Walkthrough Button */}
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => setIsGuideModalOpen(true)}
+            title="ดูวิธีใช้งานพารวยทีละขั้นตอน"
+          >
+            <BookOpen size={15} />
+            <span className="hide-on-mobile">วิธีใช้</span>
+          </button>
+
           {/* Sound Toggle */}
           <button
             type="button"
             className="icon-tool-btn"
-            onClick={toggleSound}
+            onClick={() => setSettings((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
             title={settings.soundEnabled ? 'ปิดเสียง' : 'เปิดเสียง'}
           >
-            {settings.soundEnabled ? (
-              <Volume2 size={18} className="text-primary" />
-            ) : (
-              <VolumeX size={18} className="text-muted" />
-            )}
+            {settings.soundEnabled ? <Volume2 size={18} className="text-primary" /> : <VolumeX size={18} className="text-muted" />}
           </button>
 
-          {/* User Role Toggle */}
-          <button
-            type="button"
-            className={`role-toggle-pill ${userRole === 'owner' ? 'owner-badge' : 'cashier-badge'}`}
-            onClick={toggleRole}
-            title="กดเพื่อสลับบทบาท เจ้าของร้าน / แคชเชียร์"
-          >
-            {userRole === 'owner' ? <ShieldAlert size={14} /> : <UserCheck size={14} />}
-            <span className="hide-on-mobile">{userRole === 'owner' ? 'เจ้าของร้าน' : 'แคชเชียร์'}</span>
-          </button>
+          {/* Demo Role Switcher ONLY in Demo Mode (real stores enforce member role strictly!) */}
+          {isDemoMode && (
+            <select
+              className="form-control form-control-sm hide-on-mobile"
+              style={{ width: 'auto' }}
+              value={userRole}
+              onChange={(e) => setUserRole(e.target.value)}
+              aria-label="ทดลองสลับบทบาทในร้านตัวอย่าง"
+            >
+              <option value={ROLES.STORE_OWNER}>ทดลอง: เจ้าของร้าน</option>
+              <option value={ROLES.STORE_MANAGER}>ทดลอง: ผู้จัดการ</option>
+              <option value={ROLES.CASHIER}>ทดลอง: พนักงานขาย</option>
+              <option value={ROLES.STOCK_STAFF}>ทดลอง: พนักงานสต็อก</option>
+            </select>
+          )}
 
-          {/* Drawer Menu Button */}
           <button
             type="button"
-            className="btn-header-menu"
-            onClick={() => {
-              playClickSound();
-              setIsMenuDrawerOpen(true);
-            }}
-            title="เปิดแถบเมนูร้านค้า"
+            className="btn-header-menu hide-on-desktop"
+            onClick={() => setIsMenuDrawerOpen(true)}
+            title="เปิดแถบเมนู"
           >
-            <Menu size={22} />
+            <Menu size={20} />
             <span className="hide-on-mobile">เมนู</span>
+          </button>
+
+          <button
+            type="button"
+            className="icon-tool-btn"
+            onClick={() => {
+              signOut();
+              setPublicPage('landing');
+            }}
+            title={isDemoMode ? 'ออกจากร้านตัวอย่าง' : 'ออกจากระบบ'}
+          >
+            <LogOut size={18} />
           </button>
         </div>
       </header>
 
-      {/* Main View Area */}
-      <main className="app-main-content">
-        {currentView === 'pos' && (
-          <PosView onOpenMenu={() => setIsMenuDrawerOpen(true)} />
-        )}
-        {currentView === 'mobileScanner' && (
-          <MobileScannerView
-            initialPairCode={urlPairCode}
-            onExit={() => handleNavClick('pos')}
-          />
-        )}
-        {currentView === 'dashboard' && <DashboardView onNavigate={handleNavClick} />}
-        {currentView === 'inventory' && <InventoryView onNavigate={handleNavClick} />}
-        {currentView === 'restock' && <RestockView onNavigate={handleNavClick} />}
-        {currentView === 'stockAudit' && <StockAuditView />}
-        {currentView === 'products' && <ProductsView />}
-        {currentView === 'reports' && <ReportsView />}
-        {currentView === 'settings' && <SettingsView />}
-      </main>
+      {/* Workspace Body: Collapsible Desktop Left Sidebar + Main View */}
+      <div className="app-workspace-shell">
+        <aside className={`desktop-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label="เมนูร้านค้า">
+          <nav className="sidebar-nav-list">
+            {visibleMenuItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = safeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`sidebar-nav-btn ${isActive ? 'active' : ''}`}
+                  onClick={() => handleNavClick(item.id)}
+                  title={item.label}
+                >
+                  <Icon size={18} className="shrink-0" />
+                  {!sidebarCollapsed && <span className="sidebar-nav-label">{item.label}</span>}
+                </button>
+              );
+            })}
+          </nav>
 
-      {/* Slide-out Drawer Menu (แถบเมนูสำหรับจัดการร้าน) */}
+          <div className="sidebar-bottom-links">
+            <button
+              type="button"
+              className="sidebar-nav-btn"
+              onClick={() => { setPublicToolId('barcode-lookup'); setPublicPage('tools'); }}
+              title="เครื่องมือฟรี"
+            >
+              <Calculator size={18} className="shrink-0" />
+              {!sidebarCollapsed && <span className="sidebar-nav-label">เครื่องมือฟรี</span>}
+            </button>
+            <button
+              type="button"
+              className="sidebar-nav-btn"
+              onClick={() => setPublicPage('help')}
+              title="ช่วยเหลือ"
+            >
+              <BookOpen size={18} className="shrink-0" />
+              {!sidebarCollapsed && <span className="sidebar-nav-label">ช่วยเหลือ</span>}
+            </button>
+          </div>
+        </aside>
+
+        <main className="app-main-content">
+          {safeView === 'dashboard' && (
+            <GettingStartedBanner
+              onNavigate={handleNavClick}
+              onOpenTour={() => setIsGuideModalOpen(true)}
+            />
+          )}
+          <Suspense fallback={<ViewFallback />}>
+            {safeView === 'pos' && <PosView onOpenMenu={() => setIsMenuDrawerOpen(true)} />}
+            {safeView === 'mobileScanner' && (
+              <MobileScannerView initialPairCode={initial.pairCode} onExit={() => handleNavClick('pos')} />
+            )}
+            {safeView === 'dashboard' && <DashboardView onNavigate={handleNavClick} />}
+            {safeView === 'inventory' && <InventoryView onNavigate={handleNavClick} />}
+            {safeView === 'restock' && <RestockView onNavigate={handleNavClick} />}
+            {safeView === 'stockAudit' && <StockAuditView />}
+            {safeView === 'products' && <ProductsView />}
+            {safeView === 'productHub' && <ProductHubView />}
+            {safeView === 'reports' && <ReportsView />}
+            {safeView === 'assistant' && <AssistantView onNavigate={handleNavClick} />}
+            {safeView === 'customers' && <CustomersView />}
+            {safeView === 'onlineStore' && (
+              <OnlineStoreManageView
+                onPreviewShop={(slug) => {
+                  setPublicShopSlug(slug);
+                  setPublicPage('shop');
+                }}
+              />
+            )}
+            {safeView === 'settings' && <SettingsView />}
+            {safeView === 'superAdmin' && <SuperAdminView />}
+          </Suspense>
+        </main>
+      </div>
+
+      {/* Interactive 5-Step Walkthrough Modal */}
+      <InteractiveGuideModal
+        isOpen={isGuideModalOpen}
+        onClose={() => setIsGuideModalOpen(false)}
+        onNavigate={handleNavClick}
+      />
+
+      {/* Mobile Slide-Out Drawer Menu */}
       {isMenuDrawerOpen && (
         <div className="drawer-overlay" onClick={() => setIsMenuDrawerOpen(false)}>
-          <div
-            className="drawer-panel animate-slide-right"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Drawer Header with Logo */}
+          <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
               <div className="drawer-brand">
                 <img src="/logo.png" alt="พารวย" className="drawer-logo-img" />
                 <div>
-                  <h3 className="drawer-shop-name">ร้านพารวย</h3>
-                  <p className="drawer-tagline">ร้านนี้ดี ค้าขาย ร่ำรวย</p>
+                  <h3 className="drawer-shop-name">{activeStore?.name || 'พารวย'}</h3>
+                  <p className="drawer-tagline">{ROLE_LABELS_TH[userRole] || 'เจ้าของร้าน'}</p>
                 </div>
               </div>
-              <button
-                type="button"
-                className="icon-btn close-drawer-btn"
-                onClick={() => setIsMenuDrawerOpen(false)}
-              >
-                <X size={22} />
+              <button type="button" className="icon-btn" onClick={() => setIsMenuDrawerOpen(false)} aria-label="ปิดเมนู">
+                <X size={20} />
               </button>
             </div>
 
-            {/* Drawer Menu Items */}
             <div className="drawer-menu-list">
-              <div className="menu-group-label">เมนูหลักหน้าร้าน</div>
-              <button
-                type="button"
-                className={`drawer-menu-item ${currentView === 'pos' ? 'active pos-highlight' : ''}`}
-                onClick={() => handleNavClick('pos')}
-              >
-                <div className="item-icon-wrap primary-wrap">
-                  <ShoppingCart size={20} />
-                </div>
-                <div className="item-text-wrap">
-                  <span className="item-title">หน้าขายสินค้า (POS)</span>
-                  <span className="item-desc">ยิงบาร์โค้ด & ชั่งน้ำหนักคิดเงิน</span>
-                </div>
-                <ChevronRight size={18} className="text-muted" />
-              </button>
-
-              <div className="menu-group-label mt-3">ระบบจัดการคลัง & การเงิน</div>
-              {menuItems
-                .filter((item) => item.id !== 'pos')
-                .map((item) => {
-                  const Icon = item.icon;
-                  const isActive = currentView === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`drawer-menu-item ${isActive ? 'active' : ''}`}
-                      onClick={() => handleNavClick(item.id)}
-                    >
-                      <div className="item-icon-wrap">
-                        <Icon size={18} />
-                      </div>
-                      <div className="item-text-wrap">
-                        <span className="item-title">{item.label}</span>
-                        <span className="item-desc">{item.desc}</span>
-                      </div>
-                      <ChevronRight size={16} className="text-muted" />
-                    </button>
-                  );
-                })}
+              {visibleMenuItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = safeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`drawer-menu-item ${isActive ? 'active' : ''}`}
+                    onClick={() => handleNavClick(item.id)}
+                  >
+                    <div className={`item-icon-wrap ${isActive ? 'primary-wrap' : ''}`}>
+                      <Icon size={18} />
+                    </div>
+                    <div className="item-text-wrap">
+                      <span className="item-title">{item.label}</span>
+                      <span className="item-desc">{item.desc}</span>
+                    </div>
+                    <ChevronRight size={16} className="text-muted" />
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Drawer Footer */}
             <div className="drawer-footer">
-              <div className="drawer-role-box">
-                <span className="text-xs text-muted">สถานะผู้ใช้งาน:</span>
-                <strong className={userRole === 'owner' ? 'text-warning' : 'text-accent'}>
-                  {userRole === 'owner' ? '👑 เจ้าของร้าน (สิทธิ์เต็ม)' : '👤 แคชเชียร์'}
-                </strong>
-              </div>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm w-full"
-                onClick={toggleRole}
+                onClick={() => {
+                  setIsMenuDrawerOpen(false);
+                  signOut();
+                  setPublicPage('landing');
+                }}
               >
-                สลับเป็น {userRole === 'owner' ? 'แคชเชียร์' : 'เจ้าของร้าน'}
+                <LogOut size={15} />
+                <span>{isDemoMode ? 'ออกจากร้านตัวอย่าง' : 'ออกจากระบบ'}</span>
               </button>
             </div>
           </div>

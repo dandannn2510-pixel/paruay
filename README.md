@@ -1,16 +1,37 @@
-# React + Vite
+# PARUAY POS (พารวย) — แพลตฟอร์มบริหารร้านค้าปลีกสำหรับผู้ประกอบการไทย
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+> **"เรียบง่ายสำหรับคนขายของ ครบเครื่องสำหรับเจ้าของร้าน"**
 
-Currently, two official plugins are available:
+พารวย (PARUAY) คือระบบขายหน้าร้าน (POS), จัดการสต็อก, คำนวณกำไร, และหน้าร้านออนไลน์แบบ Multi-Tenant SaaS ออกแบบมาเพื่อร้านขายของชำ โชห่วย มินิมาร์ท ร้านของสด และร้านค้าแบ่งขายในประเทศไทย ใช้งานได้ทันทีบนมือถือ แท็บเล็ต และคอมพิวเตอร์ที่มีอยู่แล้วโดยไม่จำเป็นต้องซื้อเครื่อง POS ราคาแพง
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## ฟีเจอร์หลักที่พัฒนาแล้ว
 
-## React Compiler
+- **Landing Page & Demo Mode:** หน้าแรกสำหรับบุคคลทั่วไปพร้อมตัวทดลองคิดเงินจริง, แพ็กเกจราคา, FAQ, เอกสารนโยบายฉบับร่าง และโหมด **ร้านตัวอย่าง** แยกขาดจากร้านค้าจริง
+- **Multi-Tenant Auth, Onboarding & RBAC:** สมัครด้วยอีเมล (รองรับ Supabase Auth เมื่อกำหนดค่า), เปิดร้าน 4 ขั้นตอนภายใน 3 นาที, แยกข้อมูลแต่ละร้าน, 5 บทบาท (`platform_admin`, `store_owner`, `store_manager`, `cashier`, `stock_staff`), เข้ารหัส PIN ด้วย SHA-256
+- **ระบบขายหน้าร้าน (POS):** สแกนบาร์โค้ดด้วยกล้อง, เครื่องยิง USB/Bluetooth, ปืนสแกนมือถือไร้สาย, ขายสินค้าชั่งน้ำหนักและขายตามงบ (เช่น หมู 160 ฿/กก. ซื้อ 50 ฿ = 312.5 กรัม), ขายทั้งหน่วยย่อยและยกแพ็กจากกองสต็อกเดียวกัน, พักบิล, ส่วนลด, แบ่งจ่ายหลายช่องทาง, ใบเสร็จรับเงิน, คืนสินค้าและยกเลิกบิลพร้อมเหตุผล, คีย์ลัด (`F2`/`F4`/`F9`)
+- **ความถูกต้องทางการเงินระดับสตางค์:** คำนวณเงินด้วย Integer Satang (ไม่ใช้ Floating Point), เก็บต้นทุน ณ เวลาที่ขายไม่เปลี่ยนย้อนหลัง, แยกค่าใช้จ่ายดำเนินงานจากการซื้อสต็อก, สรุปยอดตามเวลาไทย (`Asia/Bangkok`)
+- **PARUAY Product Hub & Community Database:** ฐานข้อมูลสินค้ากลางแยกออกจากข้อมูลส่วนตัวของร้าน, ลำดับค้นหาบาร์โค้ด (Store -> Cache -> Product Hub -> Open Food Facts API แบบ ODbL -> OCR -> Manual), ตรวจสอบ GTIN Check Digit, นำเข้า CSV/Excel/JSON พร้อมตรวจซ้ำและ Undo, คิวตรวจสอบสินค้าชุมชน
+- **Offline-First & Database Architecture:** เก็บข้อมูลหลักด้วย IndexedDB ในเครื่อง + คิวซิงก์ออฟไลน์พร้อม Idempotency Key ป้องกันบิลซ้ำ + PWA Service Worker + `/api/keepalive` ป้องกัน Supabase Free Tier หยุดทำงานอัตโนมัติ
+- **PARUAY Smart Assistant:** ตอบคำถามภาษาไทยจากข้อมูลจริงของร้าน + ระบบแนะนำสั่งซื้อเพิ่ม (Smart Reorder)
+- **เครื่องมือร้านค้าฟรี 10 อย่าง:** ใช้ได้ทันทีโดยไม่ต้องสมัครสมาชิก (ค้นหาบาร์โค้ด, คำนวณกำไร, ตั้งราคาขาย, หารราคาต่อชิ้นจากแพ็ก, คำนวณน้ำหนัก, ป้ายราคาพิมพ์ได้, บาร์โค้ดร้าน EAN-13, QR ลิงก์ร้าน, รายการราคาพิมพ์ได้, คำนวณเงินทอน)
+- **หน้าร้านออนไลน์ (`/shop/:slug`), ระบบลูกค้า/สะสมแต้ม, แพ็กเกจ FREE/PRO/BUSINESS และ Super Admin (Least Privilege)**
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## เอกสารประกอบในโปรเจกต์
 
-## Expanding the Oxlint configuration
+- [IMPLEMENTATION_PLAN.md](file:///c:/Users/danwi/พารวย/IMPLEMENTATION_PLAN.md) — สรุปผลตรวจสอบระบบเดิม (Phase 0 Audit) และแผนพัฒนา
+- [DATABASE_SCHEMA.md](file:///c:/Users/danwi/พารวย/DATABASE_SCHEMA.md) — สถาปัตยกรรมฐานข้อมูลและการแก้ปัญหา Supabase หลับ/พื้นที่น้อย
+- [PRODUCT_DATA_SOURCES.md](file:///c:/Users/danwi/พารวย/PRODUCT_DATA_SOURCES.md) — แหล่งข้อมูลสินค้า License และลิขสิทธิ์
+- [DEPLOYMENT.md](file:///c:/Users/danwi/พารวย/DEPLOYMENT.md) — วิธีติดตั้งและนำขึ้น Production
+- [TEST_REPORT.md](file:///c:/Users/danwi/พารวย/TEST_REPORT.md) — ผลการทดสอบอัตโนมัติและรายการตรวจสอบ 25 ข้อ
+- [CHANGELOG.md](file:///c:/Users/danwi/พารวย/CHANGELOG.md) — ประวัติการเปลี่ยนแปลง
+- [.env.example](file:///c:/Users/danwi/พารวย/.env.example) — ตัวอย่างตัวแปรสภาพแวดล้อม
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+## การติดตั้งและทดสอบ
+
+```bash
+npm install
+npm run dev      # เซิร์ฟเวอร์พัฒนา
+npm test         # รันชุดทดสอบอัตโนมัติ
+npm run lint     # ตรวจสอบคุณภาพโค้ด (oxlint)
+npm run build    # สร้าง Production Build
+```

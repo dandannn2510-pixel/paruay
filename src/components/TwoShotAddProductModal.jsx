@@ -24,8 +24,12 @@ import { compressImageFile } from '../utils/imageUtils';
 import { generateInStoreBarcode } from '../utils/barcode';
 import { playClickSound, playScanBeep, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
 
-export function TwoShotAddProductModal({ isOpen, onClose, onProductCreated }) {
-  if (!isOpen) return null;
+export function TwoShotAddProductModal(props) {
+  if (!props.isOpen) return null;
+  return <TwoShotAddProductModalInner {...props} />;
+}
+
+function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
   const { products, categories, addProduct } = useStore();
 

@@ -1,30 +1,52 @@
-import { createClient } from '@supabase/supabase-js';
+/**
+ * supabase.js
+ * Clean, zero-hardcoded-secrets Supabase client factory.
+ * Supports:
+ *   1. Vite env vars (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY)
+ *   2. User-configured credentials stored in localStorage (Settings view)
+ *   3. Returns null cleanly when running in Local-First / Offline / Demo mode
+ *
+ * SECURITY: Never hardcode API keys or Service Role keys in client source code.
+ */
 
-const DEFAULT_URL = 'https://zyyizjwlpzplqpfnaqtn.supabase.co';
-const DEFAULT_KEY = 'sb_publishable_cVUUtTDcpnoHrXcSkjtREw_Xllo-mHl';
+import { createClient } from '@supabase/supabase-js';
 
 let cachedClient = null;
 let lastUrl = '';
 let lastKey = '';
 
+export function getSupabaseConfig(customUrl = null, customKey = null) {
+  const envUrl = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_SUPABASE_URL : '';
+  const envKey = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_SUPABASE_ANON_KEY : '';
+
+  let storedUrl = '';
+  let storedKey = '';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      storedUrl = localStorage.getItem('paruay_supabase_url') || '';
+      storedKey = localStorage.getItem('paruay_supabase_anon_key') || '';
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+
+  const url = String(customUrl || storedUrl || envUrl || '').trim();
+  const key = String(customKey || storedKey || envKey || '').trim();
+
+  return {
+    url,
+    key,
+    configured: Boolean(url && key),
+    source: customUrl ? 'custom' : storedUrl ? 'local_settings' : envUrl ? 'env' : 'none',
+  };
+}
+
 /**
- * Get or create Supabase client instance
- * Automatically connects to the shop database across all devices
+ * Get or create Supabase client instance with session persistence enabled for Multi-Tenant Auth.
  */
 export function getSupabaseClient(customUrl = null, customKey = null) {
-  const url =
-    customUrl ||
-    import.meta.env?.VITE_SUPABASE_URL ||
-    localStorage.getItem('paruay_supabase_url') ||
-    DEFAULT_URL;
-
-  const key =
-    customKey ||
-    import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-    localStorage.getItem('paruay_supabase_anon_key') ||
-    DEFAULT_KEY;
-
-  if (!url || !key) {
+  const { url, key, configured } = getSupabaseConfig(customUrl, customKey);
+  if (!configured) {
     return null;
   }
 
@@ -34,7 +56,11 @@ export function getSupabaseClient(customUrl = null, customKey = null) {
 
   try {
     cachedClient = createClient(url, key, {
-      auth: { persistSession: false },
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
     });
     lastUrl = url;
     lastKey = key;
@@ -46,18 +72,25 @@ export function getSupabaseClient(customUrl = null, customKey = null) {
 }
 
 /**
- * Test Supabase connection
+ * Test Supabase connection (supports both new multi-tenant schema and legacy schema).
  */
 export async function testSupabaseConnection(url, key) {
   try {
-    const client = createClient(url, key, { auth: { persistSession: false } });
-    const { data, error } = await client.from('products').select('id').limit(1);
-    if (error && error.code !== 'PGRST116') {
-      // Table might not exist yet or key invalid
-      return { success: false, message: error.message };
+    if (!url || !key) {
+      return { success: false, message: 'กรุณากรอก Project URL และ Anon Key' };
     }
-    return { success: true };
+    const client = createClient(url.trim(), key.trim(), { auth: { persistSession: false } });
+    // Check health or legacy products table
+    const { error: healthErr } = await client.from('system_health').select('id').limit(1);
+    if (!healthErr) {
+      return { success: true, schemaVersion: 'v2_multi_tenant' };
+    }
+    const { error: legacyErr } = await client.from('products').select('id').limit(1);
+    if (!legacyErr || legacyErr.code === 'PGRST116') {
+      return { success: true, schemaVersion: 'v1_legacy' };
+    }
+    return { success: false, message: legacyErr.message || healthErr.message };
   } catch (err) {
-    return { success: false, message: err.message };
+    return { success: false, message: err?.message || 'เชื่อมต่อฐานข้อมูลไม่สำเร็จ' };
   }
 }

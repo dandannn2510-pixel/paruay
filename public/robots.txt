@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /tools
+Disallow: /?view=reports
+Disallow: /?view=settings
+Disallow: /?view=superAdmin
+Disallow: /?view=dashboard
+Disallow: /?view=inventory
+Disallow: /api/
+
+Sitemap: https://paruay-rosy.vercel.app/sitemap.xml

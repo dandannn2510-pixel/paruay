@@ -32,8 +32,12 @@ import {
   playErrorBuzz,
 } from '../utils/sound';
 
-export function ProductEditModal({ isOpen, product, onClose, onSaveSuccess }) {
-  if (!isOpen || !product) return null;
+export function ProductEditModal(props) {
+  if (!props.isOpen || !props.product) return null;
+  return <ProductEditModalInner {...props} />;
+}
+
+function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
 
   const { categories, updateProduct, deleteProduct, adjustStock } = useStore();
 
