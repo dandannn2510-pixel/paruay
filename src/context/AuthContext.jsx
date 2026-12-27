@@ -133,62 +133,98 @@ export function AuthProvider({ children }) {
     setPlatformAuditLogs((prev) => [entry, ...prev.slice(0, 199)]);
   }, []);
 
-  // Rehydrate live Supabase Auth session on mount (enables real cross-device login!)
+  // Rehydrate live Supabase Auth session on mount AND subscribe to OAuth/Email callbacks (enables Google Sign-In & cross-device login!)
   useEffect(() => {
     const supabase = getSupabaseClient();
     if (!supabase) return;
     let active = true;
 
-    async function syncCloudSession() {
+    async function hydrateCloudUser(cloudUser) {
+      if (!active || !cloudUser) return;
       try {
-        const { data } = await supabase.auth.getSession();
-        const cloudUser = data?.session?.user;
-        if (!active || !cloudUser) return;
-
-        await ensureCloudProfile(cloudUser);
-        const cloudStoresRes = await fetchUserCloudStores(cloudUser.id);
-        if (!active) return;
-
         const cleanEmail = String(cloudUser.email || '').toLowerCase();
+        const displayName =
+          cloudUser.user_metadata?.full_name ||
+          cloudUser.user_metadata?.name ||
+          cleanEmail.split('@')[0];
+
         setUsers((prev) => {
-          const exists = prev.some((u) => u.id === cloudUser.id);
-          if (exists) return prev;
-          return [
-            ...prev,
-            {
-              id: cloudUser.id,
-              email: cleanEmail,
-              fullName: cloudUser.user_metadata?.full_name || cleanEmail.split('@')[0],
-              authProvider: 'supabase',
-              emailVerified: Boolean(cloudUser.email_confirmed_at),
-              isPlatformAdmin: false,
-              devices: [{ id: 'dev_cloud', label: 'Cloud Session', lastActiveAt: new Date().toISOString(), current: true }],
-              createdAt: cloudUser.created_at || new Date().toISOString(),
-            },
-          ];
+          const idx = prev.findIndex((u) => u.id === cloudUser.id);
+          const nextUser = {
+            id: cloudUser.id,
+            email: cleanEmail,
+            fullName: displayName,
+            authProvider: 'supabase',
+            emailVerified: Boolean(cloudUser.email_confirmed_at || cloudUser.app_metadata?.provider === 'google'),
+            isPlatformAdmin: false,
+            devices: [{ id: 'dev_cloud', label: 'Cloud Session', lastActiveAt: new Date().toISOString(), current: true }],
+            createdAt: cloudUser.created_at || new Date().toISOString(),
+          };
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = { ...copy[idx], ...nextUser };
+            return copy;
+          }
+          return [...prev, nextUser];
         });
 
+        // Best-effort profile & cloud stores fetch (even if 0 stores yet, user MUST be logged in to enter Onboarding!)
+        await ensureCloudProfile(cloudUser).catch(() => {});
+        const cloudStoresRes = await fetchUserCloudStores(cloudUser.id).catch(() => ({ ok: false, stores: [] }));
+        if (!active) return;
+
+        let firstCloudStoreId = null;
         if (cloudStoresRes.ok && cloudStoresRes.stores.length > 0) {
+          firstCloudStoreId = cloudStoresRes.stores[0].id;
           setStores((prev) => {
             const cloudIds = new Set(cloudStoresRes.stores.map((s) => s.id));
             return [...prev.filter((s) => !cloudIds.has(s.id)), ...cloudStoresRes.stores];
           });
-          setSession((prev) => ({
+        }
+
+        // ALWAYS establish authenticated session for signed-in Supabase users (0 stores -> Onboarding, >=1 store -> POS)
+        setSession((prev) => {
+          const validExistingStoreId =
+            prev?.userId === cloudUser.id && prev?.activeStoreId ? prev.activeStoreId : null;
+          return {
             mode: 'authenticated',
             authProvider: 'supabase',
             userId: cloudUser.id,
-            activeStoreId: prev?.activeStoreId || cloudStoresRes.stores[0].id,
+            activeStoreId: validExistingStoreId || firstCloudStoreId || null,
             loggedInAt: new Date().toISOString(),
-          }));
+          };
+        });
+
+        // Clean OAuth hash/code params from URL bar after sign-in completes
+        if (
+          typeof window !== 'undefined' &&
+          (window.location.hash.includes('access_token=') || window.location.search.includes('code='))
+        ) {
+          window.history.replaceState({}, document.title, window.location.pathname);
         }
       } catch {
         // Offline or Supabase not migrated yet
       }
     }
 
-    syncCloudSession();
+    supabase.auth.getSession().then(({ data }) => {
+      if (active && data?.session?.user) {
+        hydrateCloudUser(data.session.user);
+      }
+    }).catch(() => {});
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!active) return;
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && nextSession?.user) {
+        hydrateCloudUser(nextSession.user);
+      } else if (event === 'SIGNED_OUT') {
+        setSession((prev) => (prev?.authProvider === 'supabase' ? null : prev));
+      }
+    });
+
     return () => {
       active = false;
+      authSub?.subscription?.unsubscribe?.();
     };
   }, []);
 
