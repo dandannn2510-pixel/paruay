@@ -176,24 +176,29 @@ export function AuthProvider({ children }) {
         let firstCloudStoreId = null;
         if (cloudStoresRes.ok && cloudStoresRes.stores.length > 0) {
           firstCloudStoreId = cloudStoresRes.stores[0].id;
+          // Replace stale local-only ghost stores for this cloud user with the authoritative Cloud stores!
           setStores((prev) => {
             const cloudIds = new Set(cloudStoresRes.stores.map((s) => s.id));
-            return [...prev.filter((s) => !cloudIds.has(s.id)), ...cloudStoresRes.stores];
+            const others = prev.filter(
+              (s) =>
+                !cloudIds.has(s.id) &&
+                !(s.ownerId === cloudUser.id && !s.cloudBacked && !/^[0-9a-f-]{36}$/i.test(String(s.id)))
+            );
+            return [...others, ...cloudStoresRes.stores];
           });
         }
 
         // ALWAYS establish authenticated session for signed-in Supabase users (0 stores -> Onboarding, >=1 store -> POS)
         // Prefer cloud-backed UUID store over any local-only store ID so every device opens the exact same store!
         setSession((prev) => {
-          const prevIsCloudUuid =
-            prev?.userId === cloudUser.id &&
-            prev?.activeStoreId &&
-            /^[0-9a-f-]{36}$/i.test(String(prev.activeStoreId));
+          const validCloudIds = new Set((cloudStoresRes.stores || []).map((s) => s.id));
+          const prevStillValidCloud =
+            prev?.userId === cloudUser.id && prev?.activeStoreId && validCloudIds.has(prev.activeStoreId);
           return {
             mode: 'authenticated',
             authProvider: 'supabase',
             userId: cloudUser.id,
-            activeStoreId: prevIsCloudUuid ? prev.activeStoreId : firstCloudStoreId || prev?.activeStoreId || null,
+            activeStoreId: prevStillValidCloud ? prev.activeStoreId : firstCloudStoreId || null,
             loggedInAt: new Date().toISOString(),
           };
         });
@@ -591,7 +596,7 @@ export function AuthProvider({ children }) {
       : 'store_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     let cloudBacked = false;
 
-    if (currentUser.authProvider === 'supabase' && !importLegacy) {
+    if (currentUser.authProvider === 'supabase') {
       const cloudRes = await createCloudStore({
         userId: currentUser.id,
         name: cleanName,
@@ -603,6 +608,11 @@ export function AuthProvider({ children }) {
       if (cloudRes.ok && cloudRes.store?.id) {
         newStoreId = cloudRes.store.id;
         cloudBacked = true;
+      } else {
+        return {
+          success: false,
+          error: `สร้างร้านบนคลาวด์ไม่สำเร็จ (${cloudRes.reason || 'โปรดรันไฟล์ migrations/003_fix_grants_and_cloud_sync.sql บน Supabase'})`,
+        };
       }
     }
 

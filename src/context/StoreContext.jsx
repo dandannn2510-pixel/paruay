@@ -250,19 +250,29 @@ function StoreProviderInner({ children, auth }) {
     incompleteQueue,
   ]);
 
-  // Online / Offline listeners + Auto Sync when reconnected
+  // Online / Offline listeners + Two-way Cloud Sync (Push Queue + Pull Latest Products/Sales)
   const triggerSyncNow = useCallback(async () => {
     const res = await flushSyncQueue(storeId, {
       isDemoStore: isDemoMode,
       onStatusChange: (st) => setCloudSyncStatus(st),
     });
+    if (!isDemoMode && activeStore?.cloudBacked && /^[0-9a-f-]{36}$/i.test(String(storeId))) {
+      const cloud = await hydrateStoreFromCloud(storeId);
+      if (cloud.ok) {
+        if (cloud.products.length > 0) setProducts(cloud.products);
+        if (cloud.salesHistory.length > 0) setSalesHistory(cloud.salesHistory);
+        if (cloud.expenses.length > 0) setExpenses(cloud.expenses);
+        if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
+        setCloudSyncStatus('connected');
+      }
+    }
     const ops = await listSyncOps(storeId);
     setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
     if (!isDemoMode && getActiveDbProvider() === 'local') {
       setCloudSyncStatus('local');
     }
     return res;
-  }, [storeId, isDemoMode]);
+  }, [storeId, isDemoMode, activeStore?.cloudBacked]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -273,13 +283,20 @@ function StoreProviderInner({ children, auth }) {
       setIsOnline(false);
       setCloudSyncStatus('offline');
     };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && activeStore?.cloudBacked && !isDemoMode) {
+        triggerSyncNow();
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [triggerSyncNow]);
+  }, [triggerSyncNow, activeStore?.cloudBacked, isDemoMode]);
 
   // SECURITY: Only Demo mode uses a default PIN ('1234'). Real stores require owner to set their own PIN!
   useEffect(() => {
@@ -735,8 +752,12 @@ function StoreProviderInner({ children, auth }) {
         return { ...dup.product, _duplicate: true, _duplicateType: dup.type };
       }
     }
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'prod_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
     const newProduct = {
-      id: 'prod_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+      id: newId,
       active: true,
       publishOnline: false,
       units: [],

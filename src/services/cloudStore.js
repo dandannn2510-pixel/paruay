@@ -57,6 +57,36 @@ export async function fetchUserCloudStores(userId) {
   const supabase = getSupabaseClient();
   if (!supabase || !userId) return { ok: false, stores: [], reason: 'no_session' };
 
+  const formatStoreRow = (s, roleCode = 'store_owner') => ({
+    id: s.id,
+    ownerId: s.owner_id,
+    name: s.name,
+    slug: s.slug,
+    storeType: s.store_type || 'grocery',
+    tagline: s.tagline || '',
+    phone: s.phone || '',
+    address: s.address || '',
+    lineId: s.line_id || '',
+    openHours: s.open_hours || '06:00 - 21:00',
+    onlineStoreEnabled: Boolean(s.online_store_enabled),
+    isDemo: false,
+    cloudBacked: true,
+    members: [{ userId, role: roleCode, active: true }],
+    branches: [{ id: 'branch_main_' + s.id, name: 'สาขาหลัก', code: 'MAIN', isPrimary: true }],
+    subscription: { planCode: 'free', status: 'active' },
+    createdAt: s.created_at,
+  });
+
+  // 1. Prefer Migration 003 atomic RPC (works consistently across all devices)
+  const rpcRes = await supabase.rpc('get_my_stores');
+  if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+    const stores = rpcRes.data
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+      .map((s) => formatStoreRow(s, s.role_code || 'store_owner'));
+    return { ok: true, stores };
+  }
+
+  // 2. Fallback to direct table queries (when Migration 003 grants are applied)
   const [memRes, ownedRes] = await Promise.all([
     supabase
       .from('store_members')
@@ -75,54 +105,19 @@ export async function fetchUserCloudStores(userId) {
   }
 
   const byId = new Map();
-
   for (const m of memRes.data || []) {
     if (!m.stores) continue;
-    byId.set(m.stores.id, {
-      id: m.stores.id,
-      ownerId: m.stores.owner_id,
-      name: m.stores.name,
-      slug: m.stores.slug,
-      storeType: m.stores.store_type || 'grocery',
-      tagline: m.stores.tagline || '',
-      phone: m.stores.phone || '',
-      address: m.stores.address || '',
-      lineId: m.stores.line_id || '',
-      openHours: m.stores.open_hours || '06:00 - 21:00',
-      onlineStoreEnabled: Boolean(m.stores.online_store_enabled),
-      isDemo: false,
-      cloudBacked: true,
-      members: [{ userId, role: m.role_code, active: true }],
-      branches: [{ id: 'branch_main_' + m.stores.id, name: 'สาขาหลัก', code: 'MAIN', isPrimary: true }],
-      subscription: { planCode: 'free', status: 'active' },
-      createdAt: m.stores.created_at,
-    });
+    byId.set(m.stores.id, formatStoreRow(m.stores, m.role_code || 'store_owner'));
   }
-
   for (const s of ownedRes.data || []) {
     if (byId.has(s.id)) continue;
-    byId.set(s.id, {
-      id: s.id,
-      ownerId: s.owner_id,
-      name: s.name,
-      slug: s.slug,
-      storeType: s.store_type || 'grocery',
-      tagline: s.tagline || '',
-      phone: s.phone || '',
-      address: s.address || '',
-      lineId: s.line_id || '',
-      openHours: s.open_hours || '06:00 - 21:00',
-      onlineStoreEnabled: Boolean(s.online_store_enabled),
-      isDemo: false,
-      cloudBacked: true,
-      members: [{ userId, role: 'store_owner', active: true }],
-      branches: [{ id: 'branch_main_' + s.id, name: 'สาขาหลัก', code: 'MAIN', isPrimary: true }],
-      subscription: { planCode: 'free', status: 'active' },
-      createdAt: s.created_at,
-    });
+    byId.set(s.id, formatStoreRow(s, 'store_owner'));
   }
 
-  return { ok: true, stores: Array.from(byId.values()) };
+  const sorted = Array.from(byId.values()).sort(
+    (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+  );
+  return { ok: true, stores: sorted };
 }
 
 /**
