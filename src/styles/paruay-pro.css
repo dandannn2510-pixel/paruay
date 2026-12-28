@@ -1578,3 +1578,48 @@ input.big-number-input:not(.big-input-wrapper input) {
   border-color: var(--brand-red);
   color: #FFFFFF;
 }
+
+/* ============================================================================
+   11. MOBILE PERFORMANCE & ANTI-CAMERA-ZOOM OVERRIDES (iOS Safari / Android)
+   ============================================================================ */
+/* Use object-fit: contain so portrait/landscape camera streams NEVER get crop-zoomed 2x! */
+.mobile-scanner-video,
+.scanner-native-video,
+.scanner-video-box video {
+  object-fit: contain !important;
+  background: #000000 !important;
+}
+
+/* Remove GPU-killing backdrop-filter blur stacked directly on top of live 30fps <video> */
+.mobile-scanner-view-container {
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.mobile-scanner-top-bar,
+.mobile-scanner-bottom-sheet,
+.mobile-scanner-tools-bar button,
+.mobile-ack-toast,
+.mobile-scanner-ack-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.mobile-scanner-top-bar {
+  background: rgba(15, 23, 42, 0.88) !important;
+}
+.mobile-scanner-bottom-sheet {
+  background: #0F172A !important;
+}
+
+/* On mobile phones, avoid expensive blur compositing on overlays so scrolling & taps stay 60fps */
+@media (max-width: 768px) {
+  .modal-overlay,
+  .drawer-overlay,
+  .photo-scan-overlay {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .modal-overlay {
+    background: rgba(15, 23, 42, 0.62) !important;
+  }
+}

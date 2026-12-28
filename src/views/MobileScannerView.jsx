@@ -15,9 +15,14 @@ import {
   Layers,
   ShoppingBag,
 } from 'lucide-react';
-import { getBrowserBarcodeReader, scanBarcodeFromImageFile } from '../utils/barcodeScanner';
+import { scanBarcodeFromImageFile } from '../utils/barcodeScanner';
+import {
+  buildSafeCameraConstraints,
+  decodeLiveVideoFrame,
+  resetCameraZoomAndFocus,
+} from '../utils/liveFrameDecoder';
 import { createScannerClient } from '../services/remoteScannerService';
-import { playScanBeep, playClickSound, playErrorBuzz } from '../utils/sound';
+import { playScanBeep, playClickSound, playErrorBuzz, unlockAudio } from '../utils/sound';
 
 export function MobileScannerView({ initialPairCode = '', onExit }) {
   // Pairing room state
@@ -50,6 +55,7 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
 
   // Feedback state
   const [lastAck, setLastAck] = useState(null);
+  const [scanFlash, setScanFlash] = useState(false);
   const [recentScans, setRecentScans] = useState([]);
   const [manualCode, setManualCode] = useState('');
   const [isScanningPhoto, setIsScanningPhoto] = useState(false);
@@ -119,20 +125,27 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
       if (!cleanCode) return;
 
       const now = Date.now();
-      if (cleanCode === lastScannedRef.current.code && now - lastScannedRef.current.time < 1200) {
-        return; // debounce same barcode
-      }
+      const elapsed = now - lastScannedRef.current.time;
+      const isSame = cleanCode === lastScannedRef.current.code;
+      // 2.8s anti-double-scan lock on same barcode; 450ms fast scan on different barcode
+      if (isSame && elapsed < 2800) return;
+      if (!isSame && elapsed < 450) return;
       lastScannedRef.current = { code: cleanCode, time: now };
 
-      // Haptic & Sound on phone
+      // Haptic, unlocked iOS sound & bright green flash on phone
+      unlockAudio();
       playScanBeep();
       if (navigator.vibrate) {
-        try { navigator.vibrate([70]); } catch { /* ignore */ }
+        try { navigator.vibrate([90]); } catch { /* ignore */ }
       }
+      setScanFlash(true);
+      setTimeout(() => {
+        if (isMountedRef.current) setScanFlash(false);
+      }, 240);
 
       setLastAck({
         barcode: cleanCode,
-        productName: 'กำลังส่งข้อมูลเข้า iPad...',
+        productName: 'ส่งเข้าจอคิดเงินแล้ว',
         price: 0,
         pending: true,
       });
@@ -169,93 +182,25 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
     }
   }, [stopScanLoop]);
 
-  const decodeFrame = useCallback(async (video) => {
-    if (!video || !isMountedRef.current) return null;
-    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
-
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    const rot = rotationRef.current;
-    const swap = rot === 90 || rot === 270;
-
-    canvas.width = swap ? vh : vw;
-    canvas.height = swap ? vw : vh;
-
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-
-    if (rot === 0) {
-      ctx.drawImage(video, 0, 0, vw, vh);
-    } else {
-      ctx.save();
-      ctx.translate(canvas.width / 2, canvas.height / 2);
-      ctx.rotate((rot * Math.PI) / 180);
-      ctx.drawImage(video, -vw / 2, -vh / 2);
-      ctx.restore();
-    }
-
-    // 1. Hardware BarcodeDetector
-    if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
-      try {
-        const bd = new window.BarcodeDetector({
-          formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code', 'itf'],
-        });
-        const hits = await bd.detect(canvas);
-        if (hits && hits.length > 0 && hits[0].rawValue) {
-          return hits[0].rawValue.trim();
-        }
-      } catch { /* fallback */ }
-    }
-
-    // 2. ZXing BrowserMultiFormatReader
-    try {
-      const reader = getBrowserBarcodeReader();
-      const res = reader.decodeFromCanvas(canvas);
-      if (res && res.getText()) {
-        return res.getText().trim();
-      }
-    } catch { /* NotFound */ }
-
-    // 3. Quick 90° flip for vertical barcodes
-    if (rot === 0) {
-      try {
-        const alt = document.createElement('canvas');
-        alt.width = vh;
-        alt.height = vw;
-        const altCtx = alt.getContext('2d', { willReadFrequently: true });
-        if (altCtx) {
-          altCtx.translate(vh / 2, vw / 2);
-          altCtx.rotate(Math.PI / 2);
-          altCtx.drawImage(video, -vw / 2, -vh / 2);
-          const reader = getBrowserBarcodeReader();
-          const altRes = reader.decodeFromCanvas(alt);
-          if (altRes && altRes.getText()) {
-            return altRes.getText().trim();
-          }
-        }
-      } catch { /* not found */ }
-    }
-
-    return null;
-  }, []);
-
   const startScanLoop = useCallback(() => {
     stopScanLoop();
     let isBusy = false;
+    let frameCount = 0;
 
     const tick = async () => {
-      if (!isMountedRef.current || !videoRef.current) {
-        scanLoopRef.current = setTimeout(tick, 200);
+      if (!isMountedRef.current || !videoRef.current || document.visibilityState !== 'visible') {
+        scanLoopRef.current = setTimeout(tick, 300);
         return;
       }
 
       if (!isBusy) {
         isBusy = true;
+        frameCount += 1;
         try {
-          const code = await decodeFrame(videoRef.current);
+          const code = await decodeLiveVideoFrame(videoRef.current, {
+            rotation: rotationRef.current,
+            frameCount,
+          });
           if (code) {
             sendBarcodeToHost(code);
           }
@@ -267,36 +212,22 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
       }
 
       if (isMountedRef.current) {
-        scanLoopRef.current = setTimeout(tick, 75);
+        // 200ms (~5 FPS) keeps phone cool and 60 FPS smooth while scanning instantly
+        scanLoopRef.current = setTimeout(tick, 200);
       }
     };
 
-    scanLoopRef.current = setTimeout(tick, 100);
-  }, [decodeFrame, sendBarcodeToHost, stopScanLoop]);
+    scanLoopRef.current = setTimeout(tick, 180);
+  }, [sendBarcodeToHost, stopScanLoop]);
 
-  const startCamera = useCallback(async (deviceId) => {
+  const startCamera = useCallback(async (deviceId = null) => {
     if (!isMountedRef.current) return;
     stopStream();
     setCameraStatus('starting');
     setCameraError('');
 
     try {
-      const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-      const constraints = {
-        video: deviceId
-          ? {
-              deviceId: { exact: deviceId },
-              width: isMobile ? { ideal: 1080 } : { ideal: 1280 },
-              height: isMobile ? { ideal: 1920 } : { ideal: 720 },
-            }
-          : {
-              facingMode: { ideal: 'environment' },
-              width: isMobile ? { ideal: 1080 } : { ideal: 1280 },
-              height: isMobile ? { ideal: 1920 } : { ideal: 720 },
-            },
-        audio: false,
-      };
-
+      const constraints = buildSafeCameraConstraints(deviceId);
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       if (!isMountedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
@@ -313,10 +244,16 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
         await video.play().catch(() => {});
       }
 
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        const caps = track.getCapabilities?.() || {};
-        setTorchSupported(Boolean(caps.torch));
+      const { torchSupported: hasTorch } = await resetCameraZoomAndFocus(stream);
+      setTorchSupported(hasTorch);
+
+      // Populate lens list AFTER permission is granted (never overrides default 1x wide lens!)
+      if (!deviceId && navigator.mediaDevices?.enumerateDevices) {
+        navigator.mediaDevices.enumerateDevices().then((devices) => {
+          if (!isMountedRef.current) return;
+          const cams = devices.filter((d) => d.kind === 'videoinput');
+          setCameras(cams);
+        }).catch(() => {});
       }
 
       if (isMountedRef.current) {
@@ -331,50 +268,28 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
     }
   }, [stopStream, startScanLoop]);
 
-  // Mount lifecycle
+  // Mount lifecycle — ALWAYS open native 1x wide back lens (`startCamera(null)`) so iPhone never picks Telephoto zoom!
   useEffect(() => {
     isMountedRef.current = true;
+    unlockAudio();
+    startCamera(null);
 
-    const init = async () => {
-      try {
-        if (navigator.mediaDevices?.enumerateDevices) {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const cams = devices.filter((d) => d.kind === 'videoinput');
-          if (cams.length > 0) {
-            setCameras(cams);
-            const backIdx = cams.findIndex((c) => /back|rear|environment/i.test(c.label));
-            const chosen = backIdx >= 0 ? backIdx : cams.length - 1;
-            setCameraIdx(chosen);
-            await startCamera(cams[chosen].deviceId);
-            return;
-          }
-        }
-      } catch { /* fallback */ }
-
-      await startCamera(null);
-    };
-
-    init();
-
-    // Reconnect on tab focus
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && isMountedRef.current) {
         const video = videoRef.current;
         const stream = streamRef.current;
         const isEnded = stream?.getVideoTracks().some((t) => t.readyState === 'ended');
         if (!stream || isEnded || video?.paused) {
-          startCamera(cameras[cameraIdx]?.deviceId ?? null);
+          startCamera(null);
         }
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', handleVisibility);
 
     return () => {
       isMountedRef.current = false;
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', handleVisibility);
       stopStream();
     };
   }, []);
@@ -527,6 +442,9 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
           </div>
         )}
 
+        {/* Bright Green Flash when Barcode Scans */}
+        {scanFlash && <div className="scan-success-flash" aria-hidden="true" />}
+
         {/* Live Feedback Card (Sent to iPad) */}
         {lastAck && (
           <div className="mobile-scan-ack-card animate-slide-up">
@@ -541,7 +459,7 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
                 )}
               </div>
               <p className="text-xs text-white font-medium truncate mt-0.5">
-                {lastAck.productName || 'ส่งเข้า iPad เรียบร้อย ✅'}
+                {lastAck.productName || 'ส่งเข้าจอคิดเงินเรียบร้อย'}
               </p>
             </div>
           </div>

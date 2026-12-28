@@ -142,6 +142,30 @@ function enhanceContrast(src) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 let _zxBrowserReader = null;
+let _zxFastLiveReader = null;
+
+/**
+ * Fast ZXing reader for live smartphone video streams (no TRY_HARDER -> 4x faster, prevents UI freeze!).
+ */
+export function getFastLiveBarcodeReader() {
+  if (!_zxFastLiveReader) {
+    const hints = new Map();
+    hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+      BarcodeFormat.EAN_13,
+      BarcodeFormat.EAN_8,
+      BarcodeFormat.CODE_128,
+      BarcodeFormat.UPC_A,
+      BarcodeFormat.UPC_E,
+      BarcodeFormat.QR_CODE,
+    ]);
+    _zxFastLiveReader = new BrowserMultiFormatReader(hints, {
+      delayBetweenScanAttempts: 180,
+      delayBetweenScanSuccess: 500,
+    });
+  }
+  return _zxFastLiveReader;
+}
+
 export function getBrowserBarcodeReader() {
   if (!_zxBrowserReader) {
     const hints = new Map();

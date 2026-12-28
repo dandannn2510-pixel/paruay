@@ -12,7 +12,12 @@ import {
   ArrowLeft,
   Sparkles,
 } from 'lucide-react';
-import { scanBarcodeFromImageFile, getBrowserBarcodeReader } from '../utils/barcodeScanner';
+import { scanBarcodeFromImageFile } from '../utils/barcodeScanner';
+import {
+  buildSafeCameraConstraints,
+  decodeLiveVideoFrame,
+  resetCameraZoomAndFocus,
+} from '../utils/liveFrameDecoder';
 import { playScanBeep, playClickSound, playErrorBuzz, unlockAudio } from '../utils/sound';
 
 export function CameraScannerModal(props) {
@@ -200,17 +205,22 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
   const startScanLoop = useCallback(() => {
     stopScanLoop();
     let isProcessing = false;
+    let frameCount = 0;
 
     const tick = async () => {
-      if (!isMountedRef.current || !videoRef.current || photoPreview) {
-        scanLoopRef.current = setTimeout(tick, 200);
+      if (!isMountedRef.current || !videoRef.current || photoPreview || document.visibilityState !== 'visible') {
+        scanLoopRef.current = setTimeout(tick, 280);
         return;
       }
 
       if (!isProcessing) {
         isProcessing = true;
+        frameCount += 1;
         try {
-          const code = await decodeFrame(videoRef.current);
+          const code = await decodeLiveVideoFrame(videoRef.current, {
+            rotation: rotationRef.current,
+            frameCount,
+          });
           if (code) {
             handleDetected(code);
           }
@@ -222,17 +232,17 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
       }
 
       if (isMountedRef.current) {
-        scanLoopRef.current = setTimeout(tick, 80);
+        scanLoopRef.current = setTimeout(tick, 200);
       }
     };
 
-    scanLoopRef.current = setTimeout(tick, 100);
-  }, [decodeFrame, handleDetected, stopScanLoop, photoPreview]);
+    scanLoopRef.current = setTimeout(tick, 180);
+  }, [handleDetected, stopScanLoop, photoPreview]);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Start Camera Stream
+  // Start Camera Stream (1x primary wide back lens — prevents telephoto zoom!)
   // ──────────────────────────────────────────────────────────────────────────
-  const startCamera = useCallback(async (deviceId) => {
+  const startCamera = useCallback(async (deviceId = null) => {
     if (!isMountedRef.current) return;
     stopStream();
     setStatus('starting');
@@ -240,23 +250,7 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
     setLastCode(null);
 
     try {
-      // Natural mobile orientation constraints without forcing widescreen 1280x720
-      const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-      const constraints = {
-        video: deviceId
-          ? {
-              deviceId: { exact: deviceId },
-              width: isMobile ? { ideal: 1080 } : { ideal: 1280 },
-              height: isMobile ? { ideal: 1920 } : { ideal: 720 },
-            }
-          : {
-              facingMode: { ideal: 'environment' },
-              width: isMobile ? { ideal: 1080 } : { ideal: 1280 },
-              height: isMobile ? { ideal: 1920 } : { ideal: 720 },
-            },
-        audio: false,
-      };
-
+      const constraints = buildSafeCameraConstraints(deviceId);
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       if (!isMountedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
@@ -273,11 +267,14 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
         await video.play().catch(() => {});
       }
 
-      // Check torch capability
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        const caps = track.getCapabilities?.() || {};
-        setTorchSupported(Boolean(caps.torch));
+      const { torchSupported: hasTorch } = await resetCameraZoomAndFocus(stream);
+      setTorchSupported(hasTorch);
+
+      if (!deviceId && navigator.mediaDevices?.enumerateDevices) {
+        navigator.mediaDevices.enumerateDevices().then((devices) => {
+          if (!isMountedRef.current) return;
+          setCameras(devices.filter((d) => d.kind === 'videoinput'));
+        }).catch(() => {});
       }
 
       if (isMountedRef.current) {
@@ -301,56 +298,30 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
   }, [stopStream, startScanLoop]);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Mount / Unmount & Visibility Auto-recovery
+  // Mount / Unmount & Visibility Auto-recovery (always default 1x wide lens!)
   // ──────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     isMountedRef.current = true;
     lastScannedRef.current = { code: '', time: 0 };
+    unlockAudio();
+    startCamera(null);
 
-    const init = async () => {
-      try {
-        if (navigator.mediaDevices?.enumerateDevices) {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const cams = devices.filter((d) => d.kind === 'videoinput');
-          if (cams.length > 0) {
-            setCameras(cams);
-            // Default to back/rear/environment lens
-            const backIdx = cams.findIndex((c) =>
-              /back|rear|environment/i.test(c.label)
-            );
-            const chosen = backIdx >= 0 ? backIdx : cams.length - 1;
-            setCameraIdx(chosen);
-            await startCamera(cams[chosen].deviceId);
-            return;
-          }
-        }
-      } catch { /* fallback to default */ }
-
-      await startCamera(null);
-    };
-
-    init();
-
-    // Auto-revive camera when returning from photo picker / background tab
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && isMountedRef.current) {
         const video = videoRef.current;
         const stream = streamRef.current;
         const isTrackEnded = stream?.getVideoTracks().some((t) => t.readyState === 'ended');
         if (!stream || isTrackEnded || video?.paused) {
-          console.log('[scanner] Reviving camera stream on page visibility restore');
-          startCamera(cameras[cameraIdx]?.deviceId ?? null);
+          startCamera(null);
         }
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleVisibilityChange);
 
     return () => {
       isMountedRef.current = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleVisibilityChange);
       stopStream();
     };
   }, []); // mount only

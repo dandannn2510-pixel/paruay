@@ -23,7 +23,11 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { getBrowserBarcodeReader } from '../utils/barcodeScanner';
+import {
+  buildSafeCameraConstraints,
+  decodeLiveVideoFrame,
+  resetCameraZoomAndFocus,
+} from '../utils/liveFrameDecoder';
 import { lookupBarcodeWaterfall } from '../services/productHub';
 import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
 import { bahtToSatang, formatBaht, satangToBaht } from '../utils/money';
@@ -288,15 +292,20 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
   const startScanLoop = useCallback(() => {
     stopScanLoop();
     let busy = false;
+    let frameCount = 0;
     const tick = async () => {
-      if (!isMountedRef.current || !videoRef.current || pausedForAddRef.current) {
-        scanLoopRef.current = setTimeout(tick, 180);
+      if (!isMountedRef.current || !videoRef.current || pausedForAddRef.current || document.visibilityState !== 'visible') {
+        scanLoopRef.current = setTimeout(tick, 280);
         return;
       }
       if (!busy) {
         busy = true;
+        frameCount += 1;
         try {
-          const code = await decodeFrame(videoRef.current);
+          const code = await decodeLiveVideoFrame(videoRef.current, {
+            rotation: rotationRef.current,
+            frameCount,
+          });
           if (code && !pausedForAddRef.current) {
             await processBarcode(code);
           }
@@ -305,11 +314,11 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
         }
       }
       if (isMountedRef.current) {
-        scanLoopRef.current = setTimeout(tick, 90);
+        scanLoopRef.current = setTimeout(tick, 200);
       }
     };
-    scanLoopRef.current = setTimeout(tick, 120);
-  }, [decodeFrame, processBarcode, stopScanLoop]);
+    scanLoopRef.current = setTimeout(tick, 180);
+  }, [processBarcode, stopScanLoop]);
 
   const startCamera = useCallback(
     async (deviceId = null) => {
@@ -318,13 +327,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
       setCamStatus('starting');
       setCamError('');
       try {
-        const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-        const constraints = {
-          video: deviceId
-            ? { deviceId: { exact: deviceId }, width: { ideal: isMobile ? 1080 : 1280 }, height: { ideal: isMobile ? 1920 : 720 } }
-            : { facingMode: { ideal: 'environment' }, width: { ideal: isMobile ? 1080 : 1280 }, height: { ideal: isMobile ? 1920 : 720 } },
-          audio: false,
-        };
+        const constraints = buildSafeCameraConstraints(deviceId);
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         if (!isMountedRef.current) {
           stream.getTracks().forEach((t) => t.stop());
@@ -339,11 +342,16 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
           video.muted = true;
           await video.play().catch(() => {});
         }
-        const track = stream.getVideoTracks()[0];
-        if (track) {
-          const caps = track.getCapabilities?.() || {};
-          setTorchSupported(Boolean(caps.torch));
+        const { torchSupported: hasTorch } = await resetCameraZoomAndFocus(stream);
+        setTorchSupported(hasTorch);
+
+        if (!deviceId && navigator.mediaDevices?.enumerateDevices) {
+          navigator.mediaDevices.enumerateDevices().then((devices) => {
+            if (!isMountedRef.current) return;
+            setCameras(devices.filter((d) => d.kind === 'videoinput'));
+          }).catch(() => {});
         }
+
         if (isMountedRef.current) {
           setCamStatus('scanning');
           startScanLoop();
@@ -361,7 +369,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
     [stopStream, startScanLoop]
   );
 
-  // Start camera ONLY during 'scan' step; STOP completely during 'review' step!
+  // Start camera ONLY during 'scan' step; ALWAYS use default 1x wide lens (`startCamera(null)`)!
   useEffect(() => {
     isMountedRef.current = true;
     unlockAudio();
@@ -371,25 +379,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
       return () => {};
     }
 
-    const boot = async () => {
-      try {
-        if (navigator.mediaDevices?.enumerateDevices) {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const cams = devices.filter((d) => d.kind === 'videoinput');
-          if (cams.length > 0) {
-            setCameras(cams);
-            const backIdx = cams.findIndex((c) => /back|rear|environment/i.test(c.label));
-            const chosen = backIdx >= 0 ? backIdx : cams.length - 1;
-            setCameraIdx(chosen);
-            await startCamera(cams[chosen].deviceId);
-            return;
-          }
-        }
-      } catch { /* fallback */ }
-      await startCamera(null);
-    };
-
-    boot();
+    startCamera(null);
     return () => {
       stopStream();
     };

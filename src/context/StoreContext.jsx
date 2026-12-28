@@ -203,7 +203,10 @@ function StoreProviderInner({ children, auth }) {
     };
   }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, activeStore?.cloudBacked, loadInitialProducts]);
 
-  // Persist tenant bundle to IndexedDB (primary, high capacity) + lightweight localStorage mirror
+  // Persist tenant bundle to IndexedDB + lightweight localStorage mirror (DEBOUNCED 450ms to prevent mobile UI freeze on every tap!)
+  const persistTimerRef = useRef(null);
+  const latestBundleRef = useRef(null);
+
   useEffect(() => {
     if (!storeId || storeId === 'guest' || hydratedStoreId !== storeId) return;
     const bundle = {
@@ -224,12 +227,23 @@ function StoreProviderInner({ children, auth }) {
       incompleteQueue,
       updatedAt: new Date().toISOString(),
     };
-    idbSet(`tenant_bundle_${storeId}`, bundle);
-    writeLsSafe(prefix + 'products', products);
-    writeLsSafe(prefix + 'settings', settings);
-    writeLsSafe(prefix + 'sales_history', salesHistory.slice(0, 100));
-    writeLsSafe(prefix + 'online_orders', onlineOrders.slice(0, 50));
-    writeLsSafe(prefix + 'incomplete_queue', incompleteQueue.slice(0, 200));
+    latestBundleRef.current = { storeId, prefix, bundle };
+
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      const snap = latestBundleRef.current;
+      if (!snap) return;
+      idbSet(`tenant_bundle_${snap.storeId}`, snap.bundle);
+      writeLsSafe(snap.prefix + 'products', snap.bundle.products);
+      writeLsSafe(snap.prefix + 'settings', snap.bundle.settings);
+      writeLsSafe(snap.prefix + 'sales_history', snap.bundle.salesHistory.slice(0, 100));
+      writeLsSafe(snap.prefix + 'online_orders', snap.bundle.onlineOrders.slice(0, 50));
+      writeLsSafe(snap.prefix + 'incomplete_queue', snap.bundle.incompleteQueue.slice(0, 200));
+    }, 450);
+
+    return () => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    };
   }, [
     hydratedStoreId,
     storeId,
@@ -249,6 +263,24 @@ function StoreProviderInner({ children, auth }) {
     onlineOrders,
     incompleteQueue,
   ]);
+
+  // Flush any pending debounced write cleanly when user closes/switches away on mobile
+  useEffect(() => {
+    const flushNow = () => {
+      const snap = latestBundleRef.current;
+      if (!snap) return;
+      idbSet(`tenant_bundle_${snap.storeId}`, snap.bundle);
+      writeLsSafe(snap.prefix + 'products', snap.bundle.products);
+      writeLsSafe(snap.prefix + 'settings', snap.bundle.settings);
+      writeLsSafe(snap.prefix + 'sales_history', snap.bundle.salesHistory.slice(0, 100));
+    };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+    };
+  }, []);
 
   // Online / Offline listeners + Two-way Cloud Sync (Push Queue + Pull Latest Products/Sales)
   const triggerSyncNow = useCallback(async () => {
