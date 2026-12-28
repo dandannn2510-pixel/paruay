@@ -1462,3 +1462,41 @@ input.big-number-input:not(.big-input-wrapper input) {
   border-color: #FECACA;
   color: var(--brand-red);
 }
+.quick-price-chips {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+.quick-price-chip {
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #FCA5A5;
+  background: #FFFFFF;
+  color: var(--brand-red);
+  font-family: var(--font-thai);
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.quick-price-chip:hover,
+.quick-price-chip.active {
+  background: var(--brand-red);
+  color: #FFFFFF;
+}
+.quick-label-chip {
+  min-height: 28px;
+  padding: 0.15rem 0.55rem;
+  border-radius: 9999px;
+  border: 1px solid var(--border-color);
+  background: #FFFFFF;
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.quick-label-chip:hover {
+  border-color: var(--brand-red);
+  color: var(--brand-red);
+}

@@ -1,9 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { AlertCircle, ShoppingBag, PlusCircle, X, Check, Loader2 } from 'lucide-react';
+import { AlertCircle, ShoppingBag, PlusCircle, X, Check, Loader2, Mic, MicOff } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { lookupBarcodeWaterfall } from '../services/productHub';
 import { FALLBACK_IMAGE_BY_CATEGORY } from '../data/productPresets';
 import { playClickSound } from '../utils/sound';
+import { isVoiceInputSupported, startThaiVoiceInput } from '../utils/voiceInput';
+
+const QUICK_PRICES = [5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 50, 60];
 
 export function UnregisteredItemModal(props) {
   if (!props.isOpen) return null;
@@ -32,6 +35,8 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
   const [regImage, setRegImage] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [lookupHint, setLookupHint] = useState('');
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const voiceSupported = isVoiceInputSupported();
 
   const duplicateMatch = barcode ? findDuplicateProduct({ barcode }) : null;
 
@@ -83,17 +88,21 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
     onClose();
   };
 
-  const handleRegisterSubmit = (e) => {
-    e.preventDefault();
-    if (!regName.trim() || !regSellPrice || parseFloat(regSellPrice) <= 0) return;
+  const commitRegisterWithPrice = (overridePrice = null) => {
+    const priceNum = parseFloat(overridePrice ?? regSellPrice);
+    if (!Number.isFinite(priceNum) || priceNum <= 0) return;
     if (duplicateMatch) return;
     playClickSound();
 
+    const cleanName = regName.trim();
+    const shortTail = String(barcode || '').slice(-4);
+    const finalName = cleanName || `สินค้า ${priceNum}฿${shortTail ? ` (#${shortTail})` : ''}`;
+
     onRegisterNew({
-      name: regName.trim(),
+      name: finalName,
       barcode: barcode || '',
       categoryId: regCategory,
-      sellPrice: parseFloat(regSellPrice),
+      sellPrice: priceNum,
       costPrice: parseFloat(regCostPrice) || 0,
       stock: stockTrackingOn ? parseFloat(regStock) || 0 : 0,
       unit: regUnit,
@@ -101,8 +110,27 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
       isWeighted: false,
       minStockAlert: stockTrackingOn ? 5 : 0,
       image: regImage || FALLBACK_IMAGE_BY_CATEGORY[regCategory] || '',
+      needsNameUpdate: !cleanName,
     });
     onClose();
+  };
+
+  const handleRegisterSubmit = (e) => {
+    e.preventDefault();
+    commitRegisterWithPrice();
+  };
+
+  const handleVoiceName = () => {
+    if (isListeningVoice) return;
+    setIsListeningVoice(true);
+    startThaiVoiceInput({
+      onResult: (text) => {
+        setRegName(text);
+        setIsListeningVoice(false);
+      },
+      onError: () => setIsListeningVoice(false),
+      onEnd: () => setIsListeningVoice(false),
+    });
   };
 
   return (
@@ -176,31 +204,37 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
               </p>
             )}
 
+            {/* 1-Tap Quick Price Chips -> 1 second save without typing name! */}
             <div className="form-group">
-              <label className="form-label">ชื่อสินค้า *:</label>
-              <input
-                type="text"
-                className="form-control"
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-                placeholder="เช่น น้ำดื่ม 600 มล., นมถั่วเหลือง"
-                required
-                autoFocus={!regName}
-              />
+              <label className="form-label">แตะราคาขายเพื่อบันทึกและลงบิลทันที (ไม่ต้องพิมพ์ชื่อก็ได้):</label>
+              <div className="quick-price-chips">
+                {QUICK_PRICES.map((pr) => (
+                  <button
+                    key={pr}
+                    type="button"
+                    className="quick-price-chip"
+                    disabled={Boolean(duplicateMatch)}
+                    onClick={() => commitRegisterWithPrice(pr)}
+                  >
+                    {pr}฿
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="form-row">
               <div className="form-group flex-1">
-                <label className="form-label">ราคาขายหน้าร้าน (บาท) *:</label>
+                <label className="form-label">หรือพิมพ์ราคาขายเอง (บาท) *:</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.25"
                   min="0.25"
                   className="form-control big-number-input highlight-cash"
                   value={regSellPrice}
                   onChange={(e) => setRegSellPrice(e.target.value)}
                   placeholder="เช่น 15"
-                  autoFocus={Boolean(regName)}
+                  autoFocus
                   required
                 />
               </div>
@@ -230,6 +264,29 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
                   </div>
                 </>
               )}
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">ชื่อสินค้า (ไม่บังคับ — เว้นว่างได้ หรือกดพูด):</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  className="form-control flex-1"
+                  value={regName}
+                  onChange={(e) => setRegName(e.target.value)}
+                  placeholder="เว้นว่างได้ ระบบตั้งชื่อตามราคาให้ก่อน แล้วค่อยแก้ทีหลัง"
+                />
+                {voiceSupported && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isListeningVoice ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={handleVoiceName}
+                  >
+                    {isListeningVoice ? <MicOff size={15} /> : <Mic size={15} />}
+                    <span>{isListeningVoice ? 'กำลังฟัง...' : 'พูดชื่อ'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="form-row">
