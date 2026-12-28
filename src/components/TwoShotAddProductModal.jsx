@@ -1,24 +1,17 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   Barcode,
-  Tag,
-  Sparkles,
   CheckCircle2,
   AlertCircle,
   X,
   RotateCcw,
-  Upload,
-  Package,
-  Scale,
-  Check,
   RefreshCw,
-  ArrowRight,
-  Edit2,
+  Key,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { scanBarcodeFromImageFile } from '../utils/barcodeScanner';
-import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
+import { analyzeProductWithAI, getActiveGeminiApiKey, checkSharedAiStatus } from '../utils/aiVisionScanner';
 import { AiKeyConfigModal } from './AiKeyConfigModal';
 import { compressImageFile } from '../utils/imageUtils';
 import { generateInStoreBarcode } from '../utils/barcode';
@@ -33,10 +26,15 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
   const { products, categories, addProduct } = useStore();
 
-  // AI Configuration Modal state
+  // AI Configuration Modal state (shared proxy works out-of-the-box without user key!)
   const [isAiConfigOpen, setIsAiConfigOpen] = useState(false);
-  const [hasGeminiKey, setHasGeminiKey] = useState(() => Boolean(getActiveGeminiApiKey()));
-  const [aiEngineUsed, setAiEngineUsed] = useState(''); // 'gemini' | 'local_semantic' | 'local_ocr'
+  const [hasPersonalKey, setHasPersonalKey] = useState(() => Boolean(getActiveGeminiApiKey()));
+  const [sharedAiReady, setSharedAiReady] = useState(false);
+  const [aiEngineUsed, setAiEngineUsed] = useState('');
+
+  useEffect(() => {
+    checkSharedAiStatus().then((st) => setSharedAiReady(Boolean(st?.configured)));
+  }, []);
 
   // Hidden file inputs for snapping photos via device camera or file picker
   const labelInputRef = useRef(null);
@@ -79,8 +77,8 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
       const compressedDataUrl = await compressImageFile(file, 600, 0.85);
       setLabelPhoto(compressedDataUrl);
 
-      // 2. Perform AI Recognition (Gemini Multimodal Vision + Thai Semantic Fallback)
-      setLabelProgressText('🤖 ส่งให้ AI วิเคราะห์ฉลากและสินค้า...');
+      // 2. Perform product recognition (shared server proxy -> personal key -> local OCR)
+      setLabelProgressText('กำลังอ่านชื่อและหมวดหมู่จากรูป...');
       const aiResult = await analyzeProductWithAI(compressedDataUrl, {
         onProgress: (p) => {
           if (p.status) setLabelProgressText(p.status);
@@ -257,62 +255,32 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
         {/* Modal Header */}
         <div className="modal-header">
-          <div className="header-info flex items-center gap-2">
-            <div className="two-shot-badge-icon">
-              <Sparkles size={20} className="text-white" />
-            </div>
+          <div className="header-info">
+            <Camera size={20} className="text-primary" />
             <div>
-              <h3 className="modal-title font-bold text-lg">เพิ่มสินค้าด้วยรูป 2 ช็อต (AI อัจฉริยะ)</h3>
-              <p className="modal-subtitle text-xs text-muted">
-                ถ่าย 1. ฉลาก (AI ดึงชื่อ+หมวดหมู่+ราคา) + 2. บาร์โค้ด (ได้รหัส)
+              <h3 className="modal-title">ถ่าย 2 รูปเพิ่มสินค้า</h3>
+              <p className="modal-subtitle">
+                1. ถ่ายฉลาก (ช่วยอ่านชื่อและหมวด) · 2. ถ่ายบาร์โค้ด
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              className={`btn btn-xs font-bold flex items-center gap-1.5 rounded-full px-2.5 py-1 ${
-                hasGeminiKey
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100'
-                  : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-              }`}
+              className="btn btn-secondary btn-xs"
               onClick={() => setIsAiConfigOpen(true)}
-              title="คลิกเพื่อตั้งค่า Google Gemini AI ฟรี"
+              title="ตั้งค่าคีย์ AI ส่วนตัว (ปกติไม่ต้องตั้ง)"
             >
-              <Sparkles size={13} className={hasGeminiKey ? 'text-blue-600' : 'text-amber-600'} />
-              <span>{hasGeminiKey ? '🤖 Gemini AI พร้อมใช้' : '✨ เชื่อมต่อ Gemini AI ฟรี'}</span>
+              <Key size={13} />
+              <span>{hasPersonalKey ? 'คีย์ส่วนตัว' : sharedAiReady ? 'พร้อมใช้ (คีย์กลาง)' : 'ตั้งค่าเพิ่มเติม'}</span>
             </button>
-            <button type="button" className="icon-btn close-btn" onClick={onClose}>
+            <button type="button" className="icon-btn close-btn" onClick={onClose} aria-label="ปิด">
               <X size={20} />
             </button>
           </div>
         </div>
 
         <div className="two-shot-body">
-          {/* Tip Banner if Gemini Key is not configured yet */}
-          {!hasGeminiKey && (
-            <div
-              className="p-2.5 mb-3 rounded-xl flex items-center justify-between gap-2 text-xs"
-              style={{
-                background: 'linear-gradient(135deg, #eff6ff 0%, #f0fdf4 100%)',
-                border: '1px solid #bfdbfe',
-              }}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Sparkles size={16} className="text-blue-600 shrink-0" />
-                <span className="text-blue-900 font-medium truncate">
-                  💡 เชื่อมต่อ Google Gemini AI ฟรี เพื่อให้อ่านชื่อ ฉลาก แบรนด์ และราคาได้แม่นยำ 100%
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn btn-primary btn-xs font-bold shrink-0 shadow-sm"
-                onClick={() => setIsAiConfigOpen(true)}
-              >
-                ตั้งค่า AI ฟรี (30 วิ)
-              </button>
-            </div>
-          )}
 
           {/* Top 2 Photo Cards */}
           <div className="two-shot-grid">
@@ -367,20 +335,11 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                     <div className="flex items-center gap-1.5 min-w-0">
                       <CheckCircle2 size={13} className="shrink-0" />
                       <span className="truncate">
-                        {aiEngineUsed === 'gemini'
-                          ? '🤖 Gemini AI ระบุชื่อ หมวดหมู่ และราคาสำเร็จ'
-                          : '✨ AI ระบุชื่อและหมวดหมู่สินค้าสำเร็จ'}
+                        {aiEngineUsed === 'gemini_shared' || aiEngineUsed === 'gemini'
+                          ? 'อ่านชื่อและหมวดหมู่สินค้าแล้ว'
+                          : 'อ่านข้อความจากฉลากแล้ว (ตรวจสอบชื่ออีกครั้ง)'}
                       </span>
                     </div>
-                    {!hasGeminiKey && (
-                      <button
-                        type="button"
-                        className="text-xs text-primary underline font-bold shrink-0 ml-1"
-                        onClick={() => setIsAiConfigOpen(true)}
-                      >
-                        เปิดโหมด Gemini AI ฟรี
-                      </button>
-                    )}
                   </div>
                 )}
                 {labelStatus === 'error' && (
@@ -649,7 +608,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
       <AiKeyConfigModal
         isOpen={isAiConfigOpen}
         onClose={() => setIsAiConfigOpen(false)}
-        onKeySaved={(k) => setHasGeminiKey(Boolean(k))}
+        onKeySaved={(k) => setHasPersonalKey(Boolean(k))}
       />
     </div>
   );

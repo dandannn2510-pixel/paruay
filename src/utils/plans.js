@@ -1,8 +1,15 @@
 /**
  * plans.js
- * Freemium SaaS Subscription Plans & Feature Flags for PARUAY POS.
- * Note: Payment Gateway is NOT yet connected; live payment collection is disabled honestly.
+ * Public Beta Mode configuration for PARUAY POS.
+ *
+ * Right now, all paid tiers are hidden and ALL features are unlocked FREE
+ * during Public Beta so shopkeepers can test everything and send feedback.
  */
+
+export const PUBLIC_BETA_MODE = true;
+export const BETA_BADGE_LABEL = 'เวอร์ชันทดลองใช้ฟรี';
+export const BETA_NOTICE_TH =
+  'ตอนนี้พารวยเปิดให้ทดลองใช้ฟรีครบทุกฟังก์ชัน ยังไม่เก็บค่าใช้จ่าย หากเจอปัญหา ใช้งานติดขัด หรืออยากให้เพิ่มอะไร กดปุ่ม "แจ้งปัญหา" มุมขวาล่างได้เลยครับ';
 
 export const PLAN_CODES = {
   FREE: 'free',
@@ -10,122 +17,117 @@ export const PLAN_CODES = {
   BUSINESS: 'business',
 };
 
+const ALL_BETA_FEATURES = {
+  pos: true,
+  barcode: true,
+  basicStock: true,
+  basicReports: true,
+  exportData: true,
+  advancedReports: true,
+  multiStaff: true,
+  onlineStore: true,
+  loyalty: true,
+  smartAssistant: true,
+  smartReorder: true,
+  promotions: true,
+  multiBranch: true,
+  branchTransfer: true,
+};
+
 export const DEFAULT_PLANS = {
   free: {
     code: 'free',
-    nameTh: 'ฟรี',
-    badge: 'เริ่มต้น',
+    nameTh: 'ทดลองใช้ฟรี',
+    badge: 'เปิดให้ใช้ทุกฟังก์ชัน',
     priceMonthlyBaht: 0,
-    maxStores: 1,
-    maxBranches: 1,
-    maxStaff: 1,
-    description: 'เหมาะกับร้านค้าที่เพิ่งเริ่มจดยอดและคุมสต็อก',
+    maxStores: 5,
+    maxBranches: 5,
+    maxStaff: 25,
+    description: 'เปิดให้ร้านค้าใช้งานครบทุกฟีเจอร์ฟรีในช่วงทดลองใช้งาน เพื่อช่วยกันทดสอบและปรับปรุงระบบ',
     highlights: [
-      '1 ร้านค้า / 1 สาขา',
-      'หน้าขายสินค้า POS และสแกนบาร์โค้ด',
-      'ขายสินค้าชั่งน้ำหนักและแบ่งขาย',
-      'จัดการสินค้าและสต็อกพื้นฐาน',
-      'รายงานยอดขายพื้นฐานและปิดกะ',
-      'ส่งออกข้อมูลของร้านได้ตลอดเวลา',
+      'หน้าขายสินค้า POS สแกนบาร์โค้ดด้วยมือถือ และต่อปืนสแกนไร้สาย',
+      'ขายสินค้าชั่งน้ำหนักและขายตามงบที่ลูกค้าบอก',
+      'จัดการสต็อก แปลงหน่วยแพ็ก-ชิ้น และโหมดคิดเงินอย่างเดียว',
+      'ระบบลงเชื่อลูกค้าประจำ รายงานยอดขาย กำไร และปิดกะ',
+      'เพิ่มพนักงานหลายคน แยกสิทธิ์ และหน้าร้านออนไลน์รับออเดอร์ล่วงหน้า',
+      'ส่งออกข้อมูลร้านของคุณเป็น CSV / JSON ได้ตลอดเวลา',
     ],
-    features: {
-      pos: true,
-      barcode: true,
-      basicStock: true,
-      basicReports: true,
-      exportData: true,
-      advancedReports: false,
-      multiStaff: false,
-      onlineStore: false,
-      loyalty: false,
-      smartAssistant: false,
-      smartReorder: false,
-      promotions: false,
-      multiBranch: false,
-      branchTransfer: false,
-    },
+    features: PUBLIC_BETA_MODE
+      ? ALL_BETA_FEATURES
+      : {
+          pos: true,
+          barcode: true,
+          basicStock: true,
+          basicReports: true,
+          exportData: true,
+          advancedReports: false,
+          multiStaff: false,
+          onlineStore: false,
+          loyalty: false,
+          smartAssistant: false,
+          smartReorder: false,
+          promotions: false,
+          multiBranch: false,
+          branchTransfer: false,
+        },
   },
   pro: {
     code: 'pro',
     nameTh: 'โปร',
-    badge: 'แนะนำ',
-    priceMonthlyBaht: 149,
-    maxStores: 1,
-    maxBranches: 1,
-    maxStaff: 5,
-    description: 'เหมาะกับร้านที่อยากรู้กำไรละเอียด มีพนักงาน และรับออเดอร์ออนไลน์',
+    badge: 'เร็วๆ นี้',
+    priceMonthlyBaht: 0,
+    maxStores: 5,
+    maxBranches: 5,
+    maxStaff: 25,
+    description: 'ยังไม่มีการเก็บเงินในช่วงทดลองใช้งาน',
     highlights: [
-      'ครบทุกฟังก์ชันในแพ็กเกจฟรี',
-      'รายงานกำไรขั้นต้น ต้นทุน และค่าใช้จ่ายเชิงลึก',
-      'เพิ่มพนักงานหลายคนพร้อมแยกสิทธิ์',
-      'หน้าร้านออนไลน์รับสั่งล่วงหน้า',
-      'ระบบสมาชิก สะสมแต้ม และโปรโมชั่น',
-      'ผู้ช่วยพารวยสรุปยอดและช่วยแนะนำของที่ควรสั่งเพิ่ม',
+      'ครบทุกฟังก์ชันที่เปิดให้ใช้งานฟรีตอนนี้',
     ],
-    features: {
-      pos: true,
-      barcode: true,
-      basicStock: true,
-      basicReports: true,
-      exportData: true,
-      advancedReports: true,
-      multiStaff: true,
-      onlineStore: true,
-      loyalty: true,
-      smartAssistant: true,
-      smartReorder: true,
-      promotions: true,
-      multiBranch: false,
-      branchTransfer: false,
-    },
+    features: ALL_BETA_FEATURES,
   },
   business: {
     code: 'business',
     nameTh: 'ธุรกิจ',
-    badge: 'หลายสาขา',
-    priceMonthlyBaht: 299,
+    badge: 'เร็วๆ นี้',
+    priceMonthlyBaht: 0,
     maxStores: 5,
     maxBranches: 5,
     maxStaff: 25,
-    description: 'เหมาะกับร้านที่มีหลายสาขา ต้องการเทียบยอดและโอนสต็อกข้ามสาขา',
+    description: 'ยังไม่มีการเก็บเงินในช่วงทดลองใช้งาน',
     highlights: [
-      'ครบทุกฟังก์ชันในแพ็กเกจโปร',
-      'รองรับสูงสุด 5 สาขา',
-      'เปรียบเทียบยอดขายและกำไรรายสาขา',
-      'โอนสินค้าระหว่างสาขาพร้อมบันทึกประวัติ',
-      'จัดการสิทธิ์พนักงานขั้นสูง',
-      'รายงานรวมทุกสาขาและการดูแลเพิ่มเติม',
+      'ครบทุกฟังก์ชันที่เปิดให้ใช้งานฟรีตอนนี้',
     ],
-    features: {
-      pos: true,
-      barcode: true,
-      basicStock: true,
-      basicReports: true,
-      exportData: true,
-      advancedReports: true,
-      multiStaff: true,
-      onlineStore: true,
-      loyalty: true,
-      smartAssistant: true,
-      smartReorder: true,
-      promotions: true,
-      multiBranch: true,
-      branchTransfer: true,
-    },
+    features: ALL_BETA_FEATURES,
   },
 };
 
 export const PAYMENT_GATEWAY_STATUS = {
   connected: false,
-  messageTh: 'ยังไม่เชื่อมต่อระบบชำระเงินออนไลน์อัตโนมัติ (ช่วงเริ่มต้นใช้งานสามารถเปิดทดลองใช้แพ็กเกจโปรได้ฟรีโดยไม่ตัดเงิน)',
+  messageTh: BETA_NOTICE_TH,
 };
 
 /**
  * Evaluate active effective plan.
- * CRITICAL RULE: If a paid plan or trial expires, NEVER delete store data.
- * Gracefully downgrade to FREE permissions while keeping all store data & export accessible.
+ * During PUBLIC_BETA_MODE, everyone enjoys full features free.
+ * When a paid plan expires (after beta), NEVER delete store data — gracefully downgrade to FREE.
  */
 export function resolveEffectivePlan(subscription, plansCatalog = DEFAULT_PLANS, now = new Date()) {
+  if (PUBLIC_BETA_MODE) {
+    return {
+      plan: {
+        ...(plansCatalog.free || DEFAULT_PLANS.free),
+        nameTh: 'ทดลองใช้ฟรี (เปิดครบทุกฟังก์ชัน)',
+        maxBranches: 5,
+        maxStaff: 25,
+        features: ALL_BETA_FEATURES,
+      },
+      isExpired: false,
+      isTrial: false,
+      isBeta: true,
+      effectiveCode: 'free',
+    };
+  }
+
   if (!subscription) {
     return {
       plan: plansCatalog.free,
@@ -167,20 +169,6 @@ export function resolveEffectivePlan(subscription, plansCatalog = DEFAULT_PLANS,
       effectiveCode: 'free',
       noticeTh: 'แพ็กเกจหมดอายุแล้ว ข้อมูลสินค้าและประวัติการขายทั้งหมดยังปลอดภัยและส่งออกได้',
     };
-  }
-
-  if (subscription.currentPeriodEnd && targetPlan.code !== 'free') {
-    const endMs = new Date(subscription.currentPeriodEnd).getTime();
-    if (endMs < nowMs) {
-      return {
-        plan: plansCatalog.free,
-        originalPlan: targetPlan,
-        isExpired: true,
-        isTrial: false,
-        effectiveCode: 'free',
-        noticeTh: 'แพ็กเกจหมดอายุแล้ว ระบบลดระดับสิทธิ์เป็นแพ็กเกจฟรีโดยไม่ลบข้อมูลใดๆ',
-      };
-    }
   }
 
   return {

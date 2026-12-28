@@ -39,6 +39,7 @@ import { AuthView } from './views/AuthView';
 import { OnboardingView } from './views/OnboardingView';
 import { PosView } from './views/PosView';
 import { GettingStartedBanner, InteractiveGuideModal } from './components/FirstRunGuide';
+import { FloatingFeedbackButton } from './components/FloatingFeedbackButton';
 
 // Code-split secondary views to shrink main bundle size
 const DashboardView = lazy(() => import('./views/DashboardView').then((m) => ({ default: m.DashboardView })));
@@ -56,6 +57,7 @@ const OnlineStoreManageView = lazy(() => import('./views/OnlineShopView').then((
 const PublicOnlineShopView = lazy(() => import('./views/OnlineShopView').then((m) => ({ default: m.PublicOnlineShopView })));
 const FreeToolsView = lazy(() => import('./views/FreeToolsView').then((m) => ({ default: m.FreeToolsView })));
 const HelpCenterView = lazy(() => import('./views/HelpCenterView').then((m) => ({ default: m.HelpCenterView })));
+const FeedbackView = lazy(() => import('./views/FeedbackView').then((m) => ({ default: m.FeedbackView })));
 const SuperAdminView = lazy(() => import('./views/SuperAdminView').then((m) => ({ default: m.SuperAdminView })));
 
 function parseInitialRoute() {
@@ -82,8 +84,12 @@ function parseInitialRoute() {
     };
   }
 
-  if (params.get('view') === 'help') {
+  if (params.get('view') === 'help' || path === '/manual' || path === '/help') {
     return { publicPage: 'help', appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
+  }
+
+  if (params.get('view') === 'feedback' || path === '/feedback') {
+    return { publicPage: 'feedback', appView: 'feedback', pairCode: '', shopSlug: '', toolId: '' };
   }
 
   if (params.get('mode') === 'scanner' || params.has('scanner') || params.has('pair')) {
@@ -190,13 +196,27 @@ export default function App() {
     );
   }
 
+  if (publicPage === 'feedback') {
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <FeedbackView
+          onBack={() => setPublicPage('landing')}
+          currentViewName={isAuthenticated ? currentView : 'public_landing'}
+          standalone
+        />
+      </Suspense>
+    );
+  }
+
   if (publicPage === 'help') {
     return (
       <Suspense fallback={<ViewFallback />}>
         <HelpCenterView
           onBack={() => setPublicPage('landing')}
           onStartSignup={() => setPublicPage('signup')}
+          onOpenFeedback={() => setPublicPage('feedback')}
         />
+        <FloatingFeedbackButton onClick={() => setPublicPage('feedback')} />
       </Suspense>
     );
   }
@@ -217,23 +237,27 @@ export default function App() {
     }
 
     return (
-      <LandingView
-        onStartSignup={() => setPublicPage('signup')}
-        onStartLogin={() => setPublicPage('login')}
-        onEnterDemo={() => {
-          enterDemoMode(ROLES.STORE_OWNER);
-          setCurrentView('pos');
-        }}
-        onOpenTools={() => {
-          setPublicToolId('barcode-lookup');
-          setPublicPage('tools');
-        }}
-        onOpenHelp={() => setPublicPage('help')}
-        onOpenPublicShop={(slug) => {
-          setPublicShopSlug(slug);
-          setPublicPage('shop');
-        }}
-      />
+      <>
+        <LandingView
+          onStartSignup={() => setPublicPage('signup')}
+          onStartLogin={() => setPublicPage('login')}
+          onEnterDemo={() => {
+            enterDemoMode(ROLES.STORE_OWNER);
+            setCurrentView('pos');
+          }}
+          onOpenTools={() => {
+            setPublicToolId('barcode-lookup');
+            setPublicPage('tools');
+          }}
+          onOpenHelp={() => setPublicPage('help')}
+          onOpenFeedback={() => setPublicPage('feedback')}
+          onOpenPublicShop={(slug) => {
+            setPublicShopSlug(slug);
+            setPublicPage('shop');
+          }}
+        />
+        <FloatingFeedbackButton onClick={() => setPublicPage('feedback')} />
+      </>
     );
   }
 
@@ -267,9 +291,10 @@ export default function App() {
     { id: 'productHub', label: 'คลังสินค้ากลาง', desc: 'ค้นหาบาร์โค้ดและนำเข้า CSV', icon: Database, group: 'สินค้าและสต็อก' },
     { id: 'onlineStore', label: 'หน้าร้านออนไลน์', desc: 'ลิงก์สั่งของล่วงหน้าและ QR', icon: Store, group: 'เติบโตและลูกค้า' },
     { id: 'customers', label: 'ลูกค้าและแต้ม', desc: 'สมาชิก สะสมแต้ม โปรโมชั่น', icon: Users, group: 'เติบโตและลูกค้า' },
-    { id: 'settings', label: 'ตั้งค่าร้าน', desc: 'QR พนักงาน แพ็กเกจ สำรองข้อมูล', icon: Settings, group: 'ระบบ' },
+    { id: 'settings', label: 'ตั้งค่าร้าน', desc: 'QR พนักงาน สำรองข้อมูล', icon: Settings, group: 'ระบบ' },
+    { id: 'feedback', label: 'แจ้งปัญหา', desc: 'แจ้งบั๊กหรือเสนอความคิดเห็น', icon: MessageSquareText, group: 'ระบบ' },
     ...(currentUser?.isPlatformAdmin
-      ? [{ id: 'superAdmin', label: 'Super Admin', desc: 'จัดการแพลตฟอร์มกลาง', icon: Shield, group: 'ระบบ' }]
+      ? [{ id: 'superAdmin', label: 'ศูนย์แอดมิน', desc: 'ภาพรวมผู้ใช้ ร้านค้า และแจ้งปัญหา', icon: Shield, group: 'ระบบ' }]
       : []),
   ];
 
@@ -528,11 +553,27 @@ export default function App() {
                 }}
               />
             )}
-            {safeView === 'settings' && <SettingsView />}
+            {safeView === 'settings' && <SettingsView onOpenFeedback={() => handleNavClick('feedback')} />}
+            {safeView === 'feedback' && (
+              <FeedbackView
+                onBack={() => handleNavClick('pos')}
+                currentViewName={currentView}
+                standalone={false}
+              />
+            )}
             {safeView === 'superAdmin' && <SuperAdminView />}
           </Suspense>
         </main>
       </div>
+
+      {/* Floating Feedback Button (hidden inside full-screen camera scanner & feedback page itself) */}
+      {safeView !== 'mobileScanner' && safeView !== 'feedback' && (
+        <FloatingFeedbackButton
+          compact={safeView === 'pos'}
+          shiftUp={safeView === 'pos'}
+          onClick={() => handleNavClick('feedback')}
+        />
+      )}
 
       {/* Interactive 5-Step Walkthrough Modal */}
       <InteractiveGuideModal

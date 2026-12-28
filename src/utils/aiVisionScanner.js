@@ -1,46 +1,73 @@
 /**
  * aiVisionScanner.js
- * High-precision AI-powered product recognition engine for Thai grocery and retail POS.
- * Supports Google Gemini Vision (Multimodal Flash) + Enhanced Thai Retail Semantic Parser fallback.
+ * Product recognition engine for Thai grocery and retail POS.
+ *
+ * Priority order:
+ *   1. Shared Vercel Proxy (/api/ai-analyze) — zero setup for shopkeepers, keeps GEMINI_API_KEY
+ *      strictly on the server (never leaked to the browser!).
+ *   2. Optional personal Gemini API key (only if the shop owner explicitly saved one in Advanced Settings).
+ *   3. Local Thai Retail Semantic Parser + Tesseract OCR fallback (works offline, 0 THB).
  */
 
-// Storage keys
 export const GEMINI_API_KEY_STORAGE = 'paruay_gemini_api_key';
 
-// Thai Category IDs
 export const CATEGORY_IDS = {
-  FRESH: 'cat_fresh', // ของสด & เนื้อสัตว์
-  VEG: 'cat_veg', // ผัก & ผลไม้
-  RAW_BULK: 'cat_raw_bulk', // ของดิบ & แบ่งขาย
-  BEVERAGE: 'cat_beverage', // เครื่องดื่ม
-  DRY_FOOD: 'cat_dry_food', // บะหมี่ & เครื่องปรุง
-  SNACK: 'cat_snack', // ขนม & ของกินเล่น
-  HOUSEHOLD: 'cat_household', // ของใช้ในบ้าน
-  SERVICE: 'cat_service', // บริการ & เบ็ดเตล็ด
+  FRESH: 'cat_fresh',
+  VEG: 'cat_veg',
+  RAW_BULK: 'cat_raw_bulk',
+  BEVERAGE: 'cat_beverage',
+  DRY_FOOD: 'cat_dry_food',
+  SNACK: 'cat_snack',
+  HOUSEHOLD: 'cat_household',
+  SERVICE: 'cat_service',
 };
 
+let _sharedAiStatusCache = null; // { configured: boolean, checkedAt: number }
+
 /**
- * Check if the user has configured an active Gemini API key (never hardcoded in source).
+ * Probe whether the server's shared Gemini proxy (/api/ai-analyze) is configured.
  */
+export async function checkSharedAiStatus(force = false) {
+  if (!force && _sharedAiStatusCache && Date.now() - _sharedAiStatusCache.checkedAt < 120_000) {
+    return _sharedAiStatusCache;
+  }
+  try {
+    const res = await fetch('/api/ai-analyze', { method: 'GET' });
+    if (!res.ok) {
+      _sharedAiStatusCache = { configured: false, checkedAt: Date.now(), reason: `HTTP ${res.status}` };
+      return _sharedAiStatusCache;
+    }
+    const data = await res.json();
+    _sharedAiStatusCache = {
+      configured: Boolean(data?.configured),
+      mode: data?.mode || 'unconfigured',
+      rateLimitPerMin: data?.rateLimitPerMin || 15,
+      checkedAt: Date.now(),
+    };
+    return _sharedAiStatusCache;
+  } catch {
+    _sharedAiStatusCache = { configured: false, checkedAt: Date.now(), reason: 'offline' };
+    return _sharedAiStatusCache;
+  }
+}
+
 export function isUsingCentralDefaultKey() {
-  return false;
+  return Boolean(_sharedAiStatusCache?.configured && !getActiveGeminiApiKey());
 }
 
 /**
- * Get active Gemini API key from localStorage or Vite env (never hardcoded).
+ * Get optional personal Gemini API key stored by the user (never hardcoded).
  */
 export function getActiveGeminiApiKey() {
-  // 1. User manual override in localStorage
   try {
     const fromStorage = localStorage.getItem(GEMINI_API_KEY_STORAGE);
     if (fromStorage && fromStorage.trim().length > 10) {
       return fromStorage.trim();
     }
   } catch {
-    // ignore storage access errors
+    // ignore storage errors
   }
 
-  // 2. Fallback to Vite env if explicitly provided by deployer
   try {
     if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) {
       return import.meta.env.VITE_GEMINI_API_KEY.trim();
@@ -52,9 +79,6 @@ export function getActiveGeminiApiKey() {
   return '';
 }
 
-/**
- * Save Gemini API key
- */
 export function setStoredGeminiApiKey(key) {
   try {
     if (!key || !key.trim()) {
@@ -63,124 +87,78 @@ export function setStoredGeminiApiKey(key) {
       localStorage.setItem(GEMINI_API_KEY_STORAGE, key.trim());
     }
   } catch {
-    // ignore storage access errors
+    // ignore
   }
 }
 
-// Cached working model name
 let cachedWorkingModel = null;
 
 export const RECOMMENDED_VISION_MODELS = [
+  'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-3.8-flash',
+  'gemini-2.0-flash',
   'gemini-flash-latest',
 ];
 
-/**
- * Dynamically find the best supported model for this API key
- */
 export async function getBestAvailableModel(apiKey) {
   if (cachedWorkingModel) return cachedWorkingModel;
-
   try {
-    // Query Google's ListModels endpoint to get the exact active models for this key
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
-    );
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.models)) {
-        // Find models that support generateContent, FILTERING OUT DEPRECATED 2.x and 1.x models!
         const contentModels = data.models
-          .filter(
-            (m) =>
-              Array.isArray(m.supportedGenerationMethods) &&
-              m.supportedGenerationMethods.includes('generateContent')
-          )
+          .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
           .map((m) => m.name.replace(/^models\//, ''))
-          .filter((m) => !m.startsWith('gemini-1.') && !m.startsWith('gemini-2.'));
-
-        // Prioritize modern flash models in our recommended list
-        const matchedFlash = RECOMMENDED_VISION_MODELS.find((cand) => contentModels.includes(cand));
-        if (matchedFlash) {
-          cachedWorkingModel = matchedFlash;
-          return matchedFlash;
+          .filter((m) => !m.startsWith('gemini-1.'));
+        const matched = RECOMMENDED_VISION_MODELS.find((cand) => contentModels.includes(cand));
+        if (matched) {
+          cachedWorkingModel = matched;
+          return matched;
         }
-
-        // If none of candidateModels match, find any model with 'flash-lite' or 'flash'
         const anyFlash = contentModels.find((m) => m.includes('flash-lite')) || contentModels.find((m) => m.includes('flash'));
         if (anyFlash) {
           cachedWorkingModel = anyFlash;
           return anyFlash;
         }
-
-        if (contentModels.length > 0) {
-          cachedWorkingModel = contentModels[0];
-          return contentModels[0];
-        }
       }
     }
-  } catch (err) {
-    console.warn('Failed to query ListModels:', err);
+  } catch {
+    // fallback below
   }
-
-  // Default fallback
   cachedWorkingModel = 'gemini-flash-lite-latest';
   return cachedWorkingModel;
 }
 
-/**
- * Quick validation check for Gemini API key
- */
 export async function testGeminiApiKey(apiKey) {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) {
     return { success: false, error: 'กรุณากรอก API Key' };
   }
-
   let lastError = null;
-
   for (const model of RECOMMENDED_VISION_MODELS) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${cleanKey}`;
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [{ text: 'Respond with the word OK' }],
-            },
-          ],
-        }),
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'Reply OK' }] }] }),
       });
-
       if (response.ok) {
         cachedWorkingModel = model;
         return { success: true, model };
       }
-
       const errJson = await response.json().catch(() => ({}));
-      const msg = errJson?.error?.message || `HTTP ${response.status}`;
-      lastError = new Error(msg);
-      // If 503 spike, try next model immediately
+      lastError = new Error(errJson?.error?.message || `HTTP ${response.status}`);
     } catch (err) {
       lastError = err;
     }
   }
-
-  return { success: false, error: `เชื่อมต่อไม่สำเร็จ: ${lastError?.message || 'ไม่สามารถเชื่อมต่อ Google AI ได้'}` };
+  return { success: false, error: `เชื่อมต่อไม่สำเร็จ: ${lastError?.message || 'ตรวจสอบคีย์อีกครั้ง'}` };
 }
 
-/**
- * Convert any image source (DataURL, File, Blob) to clean base64 string + mimeType
- */
 async function toBase64Payload(imageSource) {
   let dataUrl = '';
-
   if (typeof imageSource === 'string') {
     dataUrl = imageSource;
   } else if (imageSource instanceof Blob || imageSource instanceof File) {
@@ -191,95 +169,84 @@ async function toBase64Payload(imageSource) {
       reader.readAsDataURL(imageSource);
     });
   }
-
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (match) {
-    return {
-      mimeType: match[1],
-      base64Data: match[2],
-    };
+    return { mimeType: match[1], base64Data: match[2] };
   }
+  return { mimeType: 'image/jpeg', base64Data: dataUrl.replace(/^data:[^;]+;base64,/, '') };
+}
 
+/**
+ * Primary path: Call shared Vercel Serverless Proxy (/api/ai-analyze) — no user key needed!
+ */
+async function callSharedProxyVision(base64Payload, onProgress) {
+  onProgress?.({ status: 'กำลังอ่านชื่อและประเภทสินค้าจากรูป...', progress: 0.35 });
+  const response = await fetch('/api/ai-analyze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(base64Payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.ok) {
+    throw new Error(data?.error || `HTTP ${response.status}`);
+  }
+  _sharedAiStatusCache = { configured: true, mode: 'shared_proxy', checkedAt: Date.now() };
+  onProgress?.({ status: 'อ่านข้อมูลจากรูปเสร็จแล้ว', progress: 0.95 });
   return {
-    mimeType: 'image/jpeg',
-    base64Data: dataUrl.replace(/^data:[^;]+;base64,/, ''),
+    name: data.name,
+    categoryId: data.categoryId || CATEGORY_IDS.DRY_FOOD,
+    unit: data.unit || (data.isWeighted ? 'กก.' : 'ชิ้น'),
+    isWeighted: Boolean(data.isWeighted),
+    suggestedPrice: data.suggestedPrice ?? null,
+    suggestedCost: data.suggestedCost ?? null,
+    barcode: data.barcode || null,
+    candidates: Array.isArray(data.candidates) ? data.candidates : [],
+    aiEngine: 'gemini_shared',
   };
 }
 
 /**
- * Call Gemini Flash Vision to recognize product from photo
+ * Optional personal key path: Direct call only if user supplied their own API key.
  */
-async function callGeminiVision(base64Payload, apiKey, onProgress) {
-  onProgress?.({ status: '🤖 ส่งรูปให้ AI Gemini วิเคราะห์ฉลากและสินค้า...', progress: 0.3 });
-
+async function callPersonalGeminiVision(base64Payload, apiKey, onProgress) {
+  onProgress?.({ status: 'กำลังอ่านข้อมูลสินค้าด้วยคีย์ส่วนตัว...', progress: 0.35 });
   const primaryModel = await getBestAvailableModel(apiKey);
-  const models = [
-    primaryModel,
-    ...RECOMMENDED_VISION_MODELS,
-  ].filter((v, i, a) => a.indexOf(v) === i); // unique
-
+  const models = [primaryModel, ...RECOMMENDED_VISION_MODELS].filter((v, i, a) => a.indexOf(v) === i);
   let lastError = null;
 
-  const promptText = `คุณคือระบบ AI ผู้เชี่ยวชาญด้านสินค้าในร้านค้าปลีก ร้านของชำ ซูเปอร์มาร์เก็ต และตลาดสดในประเทศไทย
-วิเคราะห์รูปภาพสินค้านี้ (อาจเป็นซองขนม ขวดเครื่องดื่ม กล่องบรรจุภัณฑ์ ฉลาก ผัก ผลไม้ เนื้อสัตว์ ของใช้ในบ้าน ฯลฯ)
-จงระบุรายละเอียดสินค้าให้ถูกต้อง ชัดเจน และเป็นธรรมชาติที่สุด
-
-ส่งผลลัพธ์กลับมาเป็น JSON ตามโครงสร้างนี้เท่านั้น (ห้ามใส่ Markdown code blocks):
+  const promptText = `คุณคือระบบช่วยอ่านฉลากสินค้าสำหรับร้านค้าปลีก ร้านของชำ มินิมาร์ท และตลาดสดในประเทศไทย
+วิเคราะห์รูปภาพสินค้านี้ แล้วส่งผลลัพธ์กลับมาเป็น JSON เท่านั้น (ห้ามใส่ markdown code blocks):
 {
-  "name": "ชื่อสินค้าภาษาไทยที่ถูกต้องและสมบูรณ์ [ชื่อแบรนด์] [รสชาติ/ประเภท] [ขนาด/ปริมาตรถ้ามี] เช่น เลย์ คลาสสิค รสมันฝรั่งแท้ 42 กรัม, โค้ก ไม่มีน้ำตาล 325 มล., นมโฟร์โมสต์ รสจืด 225 มล., อกไก่สด, มาม่า รสต้มยำกุ้ง",
-  "categoryId": "ต้องเลือกจากค่าใดค่าหนึ่งในนี้เท่านั้น: cat_fresh | cat_veg | cat_raw_bulk | cat_beverage | cat_dry_food | cat_snack | cat_household | cat_service",
-  "unit": "หน่วยนับภาษาไทย เช่น ชิ้น, ขวด, กระป๋อง, ซอง, กล่อง, ถุง, กก., มัด, แพ็ค",
-  "isWeighted": true หรือ false (เป็น true เฉพาะสินค้าที่ชั่งกิโลขาย เช่น เนื้อสัตว์ ผักผลไม้สด ข้าวสารตักแบ่งขาย),
-  "suggestedPrice": ราคาขายปลีกมาตรฐานในไทย (ตัวเลข เช่น 20, 15, 65 หรือ null ถ้าไม่ทราบ),
-  "suggestedCost": ราคาทุนส่งโดยประมาณ (ตัวเลข เช่น ~75% ของราคาขาย หรือ null),
-  "barcode": "ตัวเลขบาร์โค้ดถ้ามองเห็นในรูปภาพนี้ หรือ null",
-  "alternativeNames": ["ชื่อสินค้าแบบสั้น 1", "ชื่อสินค้าแบบสั้น 2"]
+  "name": "ชื่อสินค้าภาษาไทยแบบกระชับ [ยี่ห้อ] [รสชาติ/ประเภท] [ขนาดถ้าเห็น]",
+  "categoryId": "เลือก 1 ค่า: cat_fresh | cat_veg | cat_raw_bulk | cat_beverage | cat_dry_food | cat_snack | cat_household | cat_service",
+  "unit": "หน่วยนับภาษาไทย เช่น ชิ้น, ขวด, กระป๋อง, ซอง, กล่อง, ถุง, กก., แพ็ก",
+  "isWeighted": true หรือ false,
+  "suggestedPrice": ราคาขายปลีกโดยประมาณในไทยเป็นตัวเลข หรือ null,
+  "suggestedCost": ราคาทุนโดยประมาณเป็นตัวเลข หรือ null,
+  "barcode": "ตัวเลขบาร์โค้ดถ้ามองเห็น หรือ null",
+  "alternativeNames": ["ชื่อแบบสั้น 1", "ชื่อแบบสั้น 2"]
 }`;
 
   for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  inline_data: {
-                    mime_type: base64Payload.mimeType,
-                    data: base64Payload.base64Data,
-                  },
-                },
-                { text: promptText },
-              ],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
+          contents: [{ parts: [{ inline_data: { mime_type: base64Payload.mimeType, data: base64Payload.base64Data } }, { text: promptText }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
         }),
       });
-
       if (!response.ok) {
         const errJson = await response.json().catch(() => ({}));
         lastError = new Error(errJson?.error?.message || `HTTP ${response.status}`);
         continue;
       }
-
-      onProgress?.({ status: '✨ AI กำลังประมวลผลชื่อและหมวดหมู่...', progress: 0.8 });
-
       const resData = await response.json();
       const rawText = resData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       if (!rawText) continue;
-
-      // Parse JSON from model
-      const cleanedJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(cleanedJson);
-
+      const parsed = JSON.parse(rawText.replace(/```json/gi, '').replace(/```/g, '').trim());
       if (parsed.name && parsed.name.trim().length > 1) {
         return {
           name: parsed.name.trim(),
@@ -297,27 +264,19 @@ async function callGeminiVision(base64Payload, apiKey, onProgress) {
       lastError = err;
     }
   }
-
-  throw lastError || new Error('Gemini Vision did not return valid product data');
+  throw lastError || new Error('อ่านรูปไม่สำเร็จ');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Thai Retail Brand & Semantic Dictionary (High accuracy local fallback)
-// ─────────────────────────────────────────────────────────────────────────────
+// Local Thai Retail Brand Dictionary (offline fallback)
 const THAI_BRANDS_CATALOG = [
-  // ขนม & ของกินเล่น
   { keywords: ['เลย์', 'lay', 'lays'], name: 'เลย์ มันฝรั่งแท้ทอดกรอบ', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
   { keywords: ['คาราด้า', 'karada'], name: 'ขนมอบกรอบ คาราด้า', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
   { keywords: ['เถ้าแก่น้อย', 'taokaenoi'], name: 'สาหร่ายทอด เถ้าแก่น้อย', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 39 },
   { keywords: ['ฮานามิ', 'hanami'], name: 'ข้าวเกรียบกุ้ง ฮานามิ', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
   { keywords: ['โปเต้', 'pote'], name: 'มันฝรั่งกรอบ โปเต้', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
-  { keywords: ['ปาปริก้า', 'paprika'], name: 'มันฝรั่งกรอบ ปาปริก้า', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
   { keywords: ['เบนโตะ', 'bento'], name: 'ปลาหมึกอบกรอบ เบนโตะ', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 20 },
-  { keywords: ['กัสเซ็น', 'gussen'], name: 'เวเฟอร์ กัสเซ็น', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 10 },
   { keywords: ['คิทแคท', 'kitkat'], name: 'ช็อกโกแลต คิทแคท', cat: CATEGORY_IDS.SNACK, unit: 'ชิ้น', price: 15 },
   { keywords: ['โอรีโอ', 'oreo'], name: 'คุกกี้แซนวิช โอรีโอ', cat: CATEGORY_IDS.SNACK, unit: 'ซอง', price: 10 },
-
-  // เครื่องดื่ม
   { keywords: ['โค้ก', 'coke', 'coca-cola', 'โคคา-โคลา'], name: 'โค้ก (Coca-Cola)', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 16 },
   { keywords: ['เป๊ปซี่', 'pepsi'], name: 'เป๊ปซี่ (Pepsi)', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 16 },
   { keywords: ['สไปรท์', 'sprite'], name: 'สไปรท์ (Sprite)', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 16 },
@@ -327,85 +286,57 @@ const THAI_BRANDS_CATALOG = [
   { keywords: ['เนสท์เล่', 'nestle'], name: 'น้ำดื่มเนสท์เล่ เพียวไลฟ์', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 10 },
   { keywords: ['โออิชิ', 'oishi'], name: 'ชาเขียว โออิชิ', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 20 },
   { keywords: ['อิชิตัน', 'ichitan'], name: 'ชาเขียว อิชิตัน', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 20 },
-  { keywords: ['คาราบาว', 'carabao'], name: 'คาราบาวแดง เครื่องดื่มชูกำลัง', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 10 },
-  { keywords: ['m-150', 'เอ็ม-150', 'm150'], name: 'เครื่องดื่ม เอ็ม-150', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 12 },
-  { keywords: ['สปอนเซอร์', 'sponsor'], name: 'เครื่องดื่มเกลือแร่ สปอนเซอร์', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 13 },
+  { keywords: ['คาราบาว', 'carabao'], name: 'คาราบาวแดง', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 10 },
+  { keywords: ['m-150', 'เอ็ม-150', 'm150'], name: 'เอ็ม-150', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 12 },
+  { keywords: ['สปอนเซอร์', 'sponsor'], name: 'สปอนเซอร์', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 13 },
   { keywords: ['ดัชมิลล์', 'dutch mill'], name: 'นมเปรี้ยว ดัชมิลล์', cat: CATEGORY_IDS.BEVERAGE, unit: 'ขวด', price: 12 },
   { keywords: ['โฟร์โมสต์', 'foremost'], name: 'นมยูเอชที โฟร์โมสต์', cat: CATEGORY_IDS.BEVERAGE, unit: 'กล่อง', price: 13 },
   { keywords: ['แลคตาซอย', 'lactasoy'], name: 'นมถั่วเหลือง แลคตาซอย', cat: CATEGORY_IDS.BEVERAGE, unit: 'กล่อง', price: 12 },
   { keywords: ['ไวตามิลค์', 'vitamilk'], name: 'นมถั่วเหลือง ไวตามิลค์', cat: CATEGORY_IDS.BEVERAGE, unit: 'กล่อง', price: 15 },
-  { keywords: ['เนสกาแฟ', 'nescafe'], name: 'กาแฟปรุงสำเร็จ เนสกาแฟ', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 17 },
-  { keywords: ['เบอร์ดี้', 'birdy'], name: 'กาแฟกระป๋อง เบอร์ดี้', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 17 },
-  { keywords: ['ช้าง', 'chang'], name: 'เบียร์ช้าง (Chang)', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 42 },
-  { keywords: ['ลีโอ', 'leo'], name: 'เบียร์ลีโอ (Leo)', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 42 },
-
-  // บะหมี่ & เครื่องปรุง
+  { keywords: ['เนสกาแฟ', 'nescafe'], name: 'เนสกาแฟกระป๋อง', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 17 },
+  { keywords: ['เบอร์ดี้', 'birdy'], name: 'กาแฟเบอร์ดี้', cat: CATEGORY_IDS.BEVERAGE, unit: 'กระป๋อง', price: 17 },
   { keywords: ['มาม่า', 'mama'], name: 'บะหมี่กึ่งสำเร็จรูป มาม่า', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ซอง', price: 7 },
   { keywords: ['ไวไว', 'waiwai'], name: 'บะหมี่กึ่งสำเร็จรูป ไวไว', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ซอง', price: 7 },
   { keywords: ['ยำยำ', 'yumyum'], name: 'บะหมี่กึ่งสำเร็จรูป ยำยำ', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ซอง', price: 7 },
   { keywords: ['คนอร์', 'knorr'], name: 'ซุปก้อน คนอร์', cat: CATEGORY_IDS.DRY_FOOD, unit: 'กล่อง', price: 15 },
   { keywords: ['รสดี', 'rosdee'], name: 'ผงปรุงรส รสดี', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ซอง', price: 10 },
-  { keywords: ['อายิโนะโมะโต๊ะ', 'ajinomoto'], name: 'ผงชูรส อายิโนะโมะโต๊ะ', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ซอง', price: 15 },
-  { keywords: ['ภูเขาทอง', 'golden mountain'], name: 'ซอสปรุงรสฝาเขียว ภูเขาทอง', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ขวด', price: 25 },
-  { keywords: ['แม็กกี้', 'maggi'], name: 'ซอสปรุงรส แม็กกี้', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ขวด', price: 28 },
   { keywords: ['ทิพรส', 'tiparos'], name: 'น้ำปลาแท้ ทิพรส', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ขวด', price: 32 },
-  { keywords: ['มิตรผล', 'mitr phol'], name: 'น้ำตาลทรายขาว มิตรผล', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ถุง', price: 28 },
-  { keywords: ['ปลากระป๋อง', 'สามแม่ครัว', 'roza', 'โรซ่า'], name: 'ปลากระป๋องในซอสมะเขือเทศ', cat: CATEGORY_IDS.DRY_FOOD, unit: 'กระป๋อง', price: 20 },
-
-  // ของใช้ในบ้าน
+  { keywords: ['ภูเขาทอง', 'golden mountain'], name: 'ซอสปรุงรสฝาเขียว ภูเขาทอง', cat: CATEGORY_IDS.DRY_FOOD, unit: 'ขวด', price: 25 },
   { keywords: ['ซันไลต์', 'sunlight'], name: 'น้ำยาล้างจาน ซันไลต์', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ถุง', price: 18 },
   { keywords: ['บรีส', 'breeze'], name: 'ผงซักฟอก บรีส เอกเซล', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ถุง', price: 35 },
-  { keywords: ['โอโม', 'omo'], name: 'ผงซักฟอก โอโม', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ถุง', price: 32 },
   { keywords: ['ดาวน์นี่', 'downy'], name: 'น้ำยาปรับผ้านุ่ม ดาวน์นี่', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ซอง', price: 20 },
   { keywords: ['คอมฟอร์ท', 'comfort'], name: 'น้ำยาปรับผ้านุ่ม คอมฟอร์ท', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ซอง', price: 15 },
   { keywords: ['ไฮยีน', 'hygiene'], name: 'น้ำยาปรับผ้านุ่ม ไฮยีน', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ซอง', price: 15 },
-  { keywords: ['สก็อตต์', 'scott'], name: 'กระดาษชำระ สก็อตต์', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'ม้วน', price: 15 },
   { keywords: ['คอลเกต', 'colgate'], name: 'ยาสีฟัน คอลเกต', cat: CATEGORY_IDS.HOUSEHOLD, unit: 'หลอด', price: 39 },
-
-  // ของสด / ตลาดสด
-  { keywords: ['หมู', 'เนื้อหมู', 'หมูสับ', 'หมูบด'], name: 'หมูสดคุณภาพดี', cat: CATEGORY_IDS.FRESH, unit: 'กก.', isWeighted: true, price: 150 },
-  { keywords: ['ไก่', 'อกไก่', 'น่องไก่', 'สะโพกไก่'], name: 'ไก่สดตัดแต่ง', cat: CATEGORY_IDS.FRESH, unit: 'กก.', isWeighted: true, price: 95 },
-  { keywords: ['ไข่ไก่', 'ไข่'], name: 'ไข่ไก่สด เบอร์ 2', cat: CATEGORY_IDS.FRESH, unit: 'แผง', isWeighted: false, price: 125 },
-  { keywords: ['แตงกวา'], name: 'แตงกวาสด', cat: CATEGORY_IDS.VEG, unit: 'กก.', isWeighted: true, price: 35 },
-  { keywords: ['กะหล่ำปลี'], name: 'กะหล่ำปลีสด', cat: CATEGORY_IDS.VEG, unit: 'กก.', isWeighted: true, price: 40 },
-  { keywords: ['มะนาว'], name: 'มะนาวแป้นสด', cat: CATEGORY_IDS.VEG, unit: 'กก.', isWeighted: true, price: 60 },
+  { keywords: ['หมู', 'เนื้อหมู', 'หมูสับ'], name: 'หมูสด', cat: CATEGORY_IDS.FRESH, unit: 'กก.', isWeighted: true, price: 150 },
+  { keywords: ['ไก่', 'อกไก่', 'น่องไก่'], name: 'ไก่สด', cat: CATEGORY_IDS.FRESH, unit: 'กก.', isWeighted: true, price: 95 },
+  { keywords: ['ไข่ไก่', 'ไข่'], name: 'ไข่ไก่สด', cat: CATEGORY_IDS.FRESH, unit: 'แผง', isWeighted: false, price: 125 },
 ];
 
-/**
- * Smart Local Thai Retail Semantic Parser (Fallback when no Gemini key is active)
- */
 async function parseWithLocalSemanticEngine(imageSource, onProgress) {
-  onProgress?.({ status: 'กำลังอ่านข้อความและเปรียบเทียบฐานข้อมูลสินค้าไทย...', progress: 0.3 });
-
-  // Dynamically import ocrLabelScanner to read OCR text
+  onProgress?.({ status: 'กำลังอ่านตัวหนังสือจากฉลากในเครื่อง...', progress: 0.35 });
   let rawText = '';
   try {
     const { extractProductNameFromImage } = await import('./ocrLabelScanner');
     const ocrRes = await extractProductNameFromImage(imageSource, onProgress);
     rawText = (ocrRes.rawText || ocrRes.bestName || '').toLowerCase();
-  } catch (err) {
-    console.warn('Local OCR fallback warning:', err);
+  } catch {
+    // ignore OCR fallback error
   }
 
-  // Look for volume or size (e.g. 325 มล., 42 กรัม, 500 ml, 1 ลิตร)
   let detectedSize = '';
   const sizeMatch = rawText.match(/(\d+\.?\d*)\s*(มล\.|กรัม|ก\.|กก\.|ลิตร|ml|g|kg|l)\b/i);
   if (sizeMatch) {
     detectedSize = `${sizeMatch[1]} ${sizeMatch[2]}`;
   }
 
-  // Search against Thai Retail Brands Catalog
   let bestMatch = null;
   let bestScore = 0;
-
   for (const item of THAI_BRANDS_CATALOG) {
     for (const kw of item.keywords) {
-      if (rawText.includes(kw.toLowerCase())) {
-        const score = kw.length * 2;
-        if (score > bestScore) {
-          bestScore = score;
-          bestMatch = item;
-        }
+      if (rawText.includes(kw.toLowerCase()) && kw.length * 2 > bestScore) {
+        bestScore = kw.length * 2;
+        bestMatch = item;
       }
     }
   }
@@ -425,14 +356,14 @@ async function parseWithLocalSemanticEngine(imageSource, onProgress) {
     };
   }
 
-  // If no known brand matched, clean up top OCR line gracefully
-  const cleanLine = rawText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.length >= 3 && !/^\d+$/.test(l))[0] || '';
+  const cleanLine =
+    rawText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 3 && !/^\d+$/.test(l))[0] || '';
 
   return {
-    name: cleanLine || 'สินค้าใหม่ (โปรดระบุชื่อ)',
+    name: cleanLine || '',
     categoryId: CATEGORY_IDS.DRY_FOOD,
     unit: 'ชิ้น',
     isWeighted: false,
@@ -446,37 +377,39 @@ async function parseWithLocalSemanticEngine(imageSource, onProgress) {
 }
 
 /**
- * Main AI Recognition Function: Analyzes a product image and extracts full catalog data
- * @param {File|Blob|string} imageSource
- * @param {Object} options - { apiKey, onProgress }
+ * Main product photo recognition entry point:
+ *   1. Personal key (if user explicitly saved one)
+ *   2. Shared server proxy (/api/ai-analyze) — zero setup for ordinary users!
+ *   3. Local Thai OCR dictionary fallback (offline-ready)
  */
 export async function analyzeProductWithAI(imageSource, options = {}) {
   const { onProgress } = options;
-  const apiKey = (options.apiKey || getActiveGeminiApiKey()).trim();
+  const personalKey = (options.apiKey || getActiveGeminiApiKey()).trim();
+  const base64Payload = await toBase64Payload(imageSource);
 
-  // 1. If Gemini API Key is available, use Gemini Multimodal Vision!
-  if (apiKey) {
+  // 1. Personal key override (optional)
+  if (personalKey) {
     try {
-      const payload = await toBase64Payload(imageSource);
-      const geminiResult = await callGeminiVision(payload, apiKey, onProgress);
-      onProgress?.({ status: '✨ AI ระบุข้อมูลสินค้าสำเร็จ 100%!', progress: 1 });
-      return {
-        success: true,
-        aiEngine: 'gemini',
-        ...geminiResult,
-      };
+      const res = await callPersonalGeminiVision(base64Payload, personalKey, onProgress);
+      onProgress?.({ status: 'อ่านข้อมูลสินค้าเสร็จแล้ว', progress: 1 });
+      return { success: true, ...res };
     } catch (err) {
-      console.warn('Gemini AI Vision call failed, falling back to local engine:', err);
-      // Fall through to local parser
+      console.warn('Personal Gemini key failed, falling back to shared proxy/local:', err);
     }
   }
 
-  // 2. Fallback to Local Semantic Parser
+  // 2. Shared server proxy (default for all users — no key setup required!)
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    try {
+      const sharedRes = await callSharedProxyVision(base64Payload, onProgress);
+      return { success: true, ...sharedRes };
+    } catch (err) {
+      console.warn('Shared AI proxy unavailable, falling back to local OCR:', err?.message);
+    }
+  }
+
+  // 3. Offline local OCR fallback
   const localResult = await parseWithLocalSemanticEngine(imageSource, onProgress);
   onProgress?.({ status: 'ประมวลผลเสร็จสิ้น', progress: 1 });
-  return {
-    success: true,
-    hasGeminiKey: Boolean(apiKey),
-    ...localResult,
-  };
+  return { success: true, hasGeminiKey: Boolean(personalKey), ...localResult };
 }

@@ -29,7 +29,7 @@ import { ROLES, ROLE_LABELS_TH } from '../utils/rbac';
 import { PAYMENT_GATEWAY_STATUS } from '../utils/plans';
 import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
 
-export function SettingsView() {
+export function SettingsView({ onOpenFeedback }) {
   const {
     settings,
     setSettings,
@@ -49,11 +49,9 @@ export function SettingsView() {
     authMode,
     isDemoMode,
     effectivePlanInfo,
-    plansCatalog,
     updateStoreMeta,
     addStoreBranch,
     addStoreStaff,
-    updateStoreSubscription,
     changePassword,
     deleteCurrentAccount,
   } = useAuth();
@@ -379,20 +377,20 @@ export function SettingsView() {
           )}
         </div>
 
-        {/* 4. Optional Gemini AI Vision Key */}
+        {/* 4. Optional Gemini AI Vision Key (Shared proxy is default!) */}
         <div className="pos-card-box">
           <h3 className="card-box-title">
             <Key size={18} className="text-primary" />
-            <span>อ่านฉลากสินค้าด้วย Gemini AI (ทางเลือก)</span>
+            <span>อ่านฉลากสินค้าด้วยภาพ (ขั้นสูง)</span>
           </h3>
           <p className="text-xs text-muted mb-3">
-            ระบบไม่ฝัง API Key ในโค้ด คุณสามารถใช้ OCR ออฟไลน์ฟรีได้ทันที หรือใส่ Google Gemini API Key ของตนเองที่นี่
+            ปกติไม่ต้องกรอกคีย์ ระบบใช้คีย์กลางของพารวยช่วยอ่านฉลากให้ฟรีอัตโนมัติ (ช่องนี้สำหรับคนที่อยากใช้ Google Gemini API Key ส่วนตัวแยกต่างหากเท่านั้น)
           </p>
           <div className="flex gap-2 mb-2">
             <input
               type="password"
               className="form-control font-mono text-xs flex-1"
-              placeholder="วาง Gemini API Key ของคุณ (ไม่บังคับ)"
+              placeholder="เว้นว่างไว้เพื่อใช้คีย์กลางฟรี"
               value={geminiKey}
               onChange={(e) => setGeminiKey(e.target.value)}
             />
@@ -482,34 +480,20 @@ export function SettingsView() {
       {/* Subscription, Staff, Multi-Branch & Account Management */}
       {!isDemoMode && activeStore && (
         <div className="settings-cards-grid">
-          {/* Subscription */}
+          {/* Public Beta Status (Paid tiers hidden for now) */}
           <div className="pos-card-box">
             <h3 className="card-box-title">
               <CreditCard size={18} className="text-primary" />
-              <span>แพ็กเกจร้านค้าปัจจุบัน: {effectivePlanInfo.plan.nameTh}</span>
+              <span>สิทธิ์การใช้งาน: เวอร์ชันทดลองใช้ฟรี</span>
             </h3>
             <p className="text-xs text-muted mb-3">{PAYMENT_GATEWAY_STATUS.messageTh}</p>
-            {effectivePlanInfo.noticeTh && (
-              <div className="inline-alert inline-alert-warning mb-3">{effectivePlanInfo.noticeTh}</div>
-            )}
             <div className="flex flex-wrap gap-2">
-              {Object.values(plansCatalog).map((pl) => (
-                <button
-                  key={pl.code}
-                  type="button"
-                  className={`btn btn-sm ${effectivePlanInfo.effectiveCode === pl.code ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => {
-                    updateStoreSubscription(activeStore.id, {
-                      planCode: pl.code,
-                      status: pl.code === 'free' ? 'active' : 'trialing',
-                      trialEndsAt: pl.code === 'free' ? null : new Date(Date.now() + 14 * 86400000).toISOString(),
-                    });
-                    notify(`เปลี่ยนเป็นแพ็กเกจ ${pl.nameTh} (โหมดทดลอง 14 วัน) แล้ว`);
-                  }}
-                >
-                  {pl.code === 'free' ? 'ฟรี (0฿)' : `ทดลองใช้ ${pl.nameTh} (${pl.priceMonthlyBaht}฿)`}
+              <span className="status-pill status-normal">เปิดให้ใช้ฟรีครบทุกฟังก์ชัน</span>
+              {onOpenFeedback && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenFeedback}>
+                  แจ้งปัญหา / ส่งความคิดเห็น
                 </button>
-              ))}
+              )}
             </div>
           </div>
 

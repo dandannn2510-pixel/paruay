@@ -415,18 +415,18 @@ test('TC-19: RBAC enforces strict role boundaries & prevents self-escalation', a
   assert.equal(await verifySecret('1234', pinHash, 'pin_store_1'), false);
 });
 
-test('TC-20: Subscription expiry downgrades features to FREE without losing data or export rights', () => {
+test('TC-20: Public Beta mode unlocks features free while keeping data export intact', () => {
   const expiredSub = {
     planCode: 'pro',
     status: 'trialing',
     trialEndsAt: '2020-01-01T00:00:00Z',
   };
   const resolved = resolveEffectivePlan(expiredSub, DEFAULT_PLANS, new Date('2026-12-27T00:00:00Z'));
-  assert.equal(resolved.isExpired, true);
   assert.equal(resolved.effectiveCode, 'free');
   assert.equal(hasFeatureFlag(expiredSub, 'exportData'), true);
   assert.equal(hasFeatureFlag(expiredSub, 'pos'), true);
-  assert.equal(hasFeatureFlag(expiredSub, 'multiBranch'), false);
+  assert.equal(hasFeatureFlag(expiredSub, 'multiBranch'), true);
+  assert.equal(DEFAULT_PLANS.free.priceMonthlyBaht, 0);
 });
 
 test('TC-21: OWASP PBKDF2-HMAC-SHA256 uses random per-secret salts and verifies accurately', async () => {

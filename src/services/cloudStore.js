@@ -54,8 +54,8 @@ export async function getCloudAuthSession() {
  */
 export async function ensureCloudProfile(user) {
   const supabase = getSupabaseClient();
-  if (!supabase || !user?.id) return { ok: false, reason: 'no_session' };
-  const { error } = await supabase.from('profiles').upsert(
+  if (!supabase || !user?.id) return { ok: false, reason: 'no_session', isPlatformAdmin: false };
+  await supabase.from('profiles').upsert(
     {
       id: user.id,
       email: String(user.email || '').toLowerCase(),
@@ -64,8 +64,18 @@ export async function ensureCloudProfile(user) {
     },
     { onConflict: 'id' }
   );
-  if (error) return { ok: false, reason: error.message };
-  return { ok: true };
+  // Read authoritative server-side admin flag (never trust client-supplied flags!)
+  const { data: prof } = await supabase
+    .from('profiles')
+    .select('is_platform_admin, full_name')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  return {
+    ok: true,
+    isPlatformAdmin: Boolean(prof?.is_platform_admin),
+    fullName: prof?.full_name || '',
+  };
 }
 
 /**

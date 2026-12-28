@@ -282,7 +282,7 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
                 className="btn btn-ghost btn-sm text-xs text-primary"
                 onClick={() => setShowPresetPicker(!showPresetPicker)}
               >
-                {showPresetPicker ? 'ซ่อนคลังรูป' : '✨ เลือกรูปสำเร็จรูป'}
+                {showPresetPicker ? 'ซ่อนคลังรูป' : 'เลือกรูปสำเร็จรูป'}
               </button>
             </div>
 

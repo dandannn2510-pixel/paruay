@@ -19,7 +19,7 @@ import {
   ShoppingCart,
   Menu,
 } from 'lucide-react';
-import { DEFAULT_PLANS, PAYMENT_GATEWAY_STATUS } from '../utils/plans';
+import { BETA_BADGE_LABEL, BETA_NOTICE_TH } from '../utils/plans';
 import { calcWeightFromBudget, formatBaht } from '../utils/money';
 
 const DEMO_MINI_ITEMS = [
@@ -58,6 +58,7 @@ export function LandingView({
   onEnterDemo,
   onOpenTools,
   onOpenHelp,
+  onOpenFeedback,
   onOpenPublicShop,
 }) {
   // Real interactive mini-POS preview in Hero (no fake screenshot)
@@ -102,13 +103,18 @@ export function LandingView({
           <nav className="landing-nav-links" aria-label="เมนูหลัก">
             <a href="#features">ฟังก์ชัน</a>
             <a href="#how-it-works">วิธีใช้งาน</a>
-            <a href="#pricing">ราคา</a>
+            <a href="#beta">ช่วงทดลองฟรี</a>
+            <button type="button" className="nav-link-btn" onClick={onOpenHelp}>
+              คู่มือใช้งาน
+            </button>
             <button type="button" className="nav-link-btn" onClick={onOpenTools}>
               เครื่องมือฟรี
             </button>
-            <button type="button" className="nav-link-btn" onClick={onOpenHelp}>
-              ช่วยเหลือ
-            </button>
+            {onOpenFeedback && (
+              <button type="button" className="nav-link-btn" onClick={onOpenFeedback}>
+                แจ้งปัญหา
+              </button>
+            )}
           </nav>
 
           <div className="landing-nav-actions">
@@ -133,9 +139,12 @@ export function LandingView({
           <div className="landing-mobile-menu">
             <a href="#features" onClick={() => setMobileNavOpen(false)}>ฟังก์ชัน</a>
             <a href="#how-it-works" onClick={() => setMobileNavOpen(false)}>วิธีใช้งาน</a>
-            <a href="#pricing" onClick={() => setMobileNavOpen(false)}>ราคา</a>
+            <a href="#beta" onClick={() => setMobileNavOpen(false)}>ช่วงทดลองฟรี</a>
+            <button type="button" onClick={() => { setMobileNavOpen(false); onOpenHelp(); }}>คู่มือใช้งาน</button>
             <button type="button" onClick={() => { setMobileNavOpen(false); onOpenTools(); }}>เครื่องมือฟรี 10 อย่าง</button>
-            <button type="button" onClick={() => { setMobileNavOpen(false); onOpenHelp(); }}>ศูนย์ช่วยเหลือ</button>
+            {onOpenFeedback && (
+              <button type="button" onClick={() => { setMobileNavOpen(false); onOpenFeedback(); }}>แจ้งปัญหา / ส่งความคิดเห็น</button>
+            )}
             <div className="landing-mobile-menu-ctas">
               <button type="button" className="btn btn-secondary w-full" onClick={onStartLogin}>เข้าสู่ระบบ</button>
               <button type="button" className="btn btn-primary w-full" onClick={onStartSignup}>สร้างร้านฟรี</button>
@@ -149,6 +158,7 @@ export function LandingView({
         <section className="landing-hero">
           <div className="landing-container landing-hero-grid">
             <div className="landing-hero-copy">
+              <span className="beta-tag mb-3 inline-block">{BETA_BADGE_LABEL} — เปิดใช้ครบทุกฟังก์ชัน</span>
               <h1 className="landing-hero-title">ขายของง่ายขึ้น รู้กำไรทุกวัน</h1>
               <p className="landing-hero-desc">
                 คิดเงิน เช็กสต็อก ดูยอดขาย ใช้ได้ทั้งมือถือ แท็บเล็ต และคอมพิวเตอร์
@@ -382,54 +392,35 @@ export function LandingView({
           </div>
         </section>
 
-        {/* 6. Pricing */}
-        <section id="pricing" className="landing-section landing-section-alt">
+        {/* 6. Public Beta (Paid plans removed for now!) */}
+        <section id="beta" className="landing-section landing-section-alt">
           <div className="landing-container">
-            <div className="landing-section-head">
-              <h2>เลือกแพ็กเกจที่เหมาะกับร้านคุณ</h2>
-              <p>เริ่มใช้งานฟรีได้ทันที ไม่มีข้อผูกมัด และส่งออกข้อมูลร้านของคุณได้ตลอดเวลา</p>
-            </div>
-
-            {!PAYMENT_GATEWAY_STATUS.connected && (
-              <div className="inline-alert inline-alert-info mb-4">
-                <ShieldCheck size={18} />
-                <span>{PAYMENT_GATEWAY_STATUS.messageTh}</span>
+            <div className="beta-open-card">
+              <div className="beta-open-copy">
+                <span className="beta-tag mb-2 inline-block">{BETA_BADGE_LABEL}</span>
+                <h2>ตอนนี้เปิดให้ใช้ฟรีครบทุกฟังก์ชัน</h2>
+                <p>{BETA_NOTICE_TH}</p>
+                <ul className="beta-open-list">
+                  <li><Check size={16} className="text-success shrink-0" /> ขายหน้าร้าน สแกนบาร์โค้ดด้วยมือถือ และต่อปืนสแกนไร้สาย</li>
+                  <li><Check size={16} className="text-success shrink-0" /> ขายของสดชั่งน้ำหนัก ขายตามงบ และตัดสต็อกแพ็ก-ขวดกองเดียวกัน</li>
+                  <li><Check size={16} className="text-success shrink-0" /> ระบบลงเชื่อลูกค้าประจำ รายงานยอดขาย กำไร และปิดกะ</li>
+                  <li><Check size={16} className="text-success shrink-0" /> เพิ่มพนักงานหลายคน หน้าร้านออนไลน์ และส่งออกข้อมูลร้านได้ตลอด</li>
+                </ul>
               </div>
-            )}
-
-            <div className="pricing-grid">
-              {Object.values(DEFAULT_PLANS).map((plan) => (
-                <div key={plan.code} className={`pricing-col ${plan.code === 'pro' ? 'pricing-featured' : ''}`}>
-                  <div className="pricing-head">
-                    <div className="flex items-center justify-between">
-                      <h3>{plan.nameTh}</h3>
-                      <span className="pricing-badge">{plan.badge}</span>
-                    </div>
-                    <div className="pricing-price tabular-nums">
-                      <strong>{plan.priceMonthlyBaht === 0 ? '0' : plan.priceMonthlyBaht.toLocaleString('th-TH')}</strong>
-                      <span> บาท / เดือน</span>
-                    </div>
-                    <p className="pricing-desc">{plan.description}</p>
-                  </div>
-
-                  <ul className="pricing-features">
-                    {plan.highlights.map((h, i) => (
-                      <li key={i}>
-                        <Check size={16} className="text-success shrink-0" />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <button
-                    type="button"
-                    className={`btn w-full ${plan.code === 'pro' ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={onStartSignup}
-                  >
-                    {plan.code === 'free' ? 'เริ่มใช้งานฟรี' : `สมัครและทดลองใช้แพ็กเกจ${plan.nameTh}`}
+              <div className="beta-open-actions">
+                <button type="button" className="btn btn-primary btn-large w-full" onClick={onStartSignup}>
+                  <span>สร้างร้านฟรีเลย</span>
+                  <ArrowRight size={18} />
+                </button>
+                <button type="button" className="btn btn-secondary w-full" onClick={onOpenHelp}>
+                  <span>อ่านคู่มือการใช้งาน</span>
+                </button>
+                {onOpenFeedback && (
+                  <button type="button" className="btn btn-ghost w-full" onClick={onOpenFeedback}>
+                    <span>เจอปัญหา? กดแจ้งทีมงานที่นี่</span>
                   </button>
-                </div>
-              ))}
+                )}
+              </div>
             </div>
           </div>
         </section>
@@ -477,14 +468,17 @@ export function LandingView({
               </div>
             </div>
             <p className="text-xs text-muted mt-2">
-              ช่องทางติดต่อและแจ้งปัญหา: ใช้งานผ่านเมนู "ศูนย์ช่วยเหลือ" ในระบบ
+              {BETA_BADGE_LABEL} — พบปัญหาหรือมีข้อเสนอแนะ กดปุ่ม "แจ้งปัญหา" มุมขวาล่างได้ตลอด
             </p>
           </div>
 
           <div className="footer-links-col">
-            <h4>เครื่องมือและช่วยเหลือ</h4>
+            <h4>คู่มือและช่วยเหลือ</h4>
+            <button type="button" onClick={onOpenHelp}>คู่มือการใช้งานฉบับเต็ม</button>
+            {onOpenFeedback && (
+              <button type="button" onClick={onOpenFeedback}>แจ้งปัญหา / ส่งความคิดเห็น</button>
+            )}
             <button type="button" onClick={onOpenTools}>เครื่องมือร้านค้าฟรี 10 อย่าง</button>
-            <button type="button" onClick={onOpenHelp}>ศูนย์ช่วยเหลือและคู่มือ</button>
             <button type="button" onClick={onEnterDemo}>ลองใช้ร้านตัวอย่าง</button>
           </div>
 

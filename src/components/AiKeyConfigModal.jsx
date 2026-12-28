@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Sparkles,
   Key,
   CheckCircle2,
   AlertCircle,
@@ -9,14 +8,13 @@ import {
   RefreshCw,
   Eye,
   EyeOff,
-  Zap,
   ShieldCheck,
 } from 'lucide-react';
 import {
   getActiveGeminiApiKey,
   setStoredGeminiApiKey,
   testGeminiApiKey,
-  isUsingCentralDefaultKey,
+  checkSharedAiStatus,
 } from '../utils/aiVisionScanner';
 import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
 
@@ -26,13 +24,13 @@ export function AiKeyConfigModal(props) {
 }
 
 function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
-
   const [keyInput, setKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
-  const [testStatus, setTestStatus] = useState('idle'); // 'idle' | 'success' | 'error'
+  const [testStatus, setTestStatus] = useState('idle');
   const [testErrorMsg, setTestErrorMsg] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [sharedStatus, setSharedStatus] = useState({ configured: false, checked: false });
 
   useEffect(() => {
     const existing = getActiveGeminiApiKey();
@@ -40,6 +38,9 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
     setTestStatus('idle');
     setTestErrorMsg('');
     setSavedSuccess(false);
+    checkSharedAiStatus(true).then((st) => {
+      setSharedStatus({ configured: Boolean(st?.configured), checked: true });
+    });
   }, [isOpen]);
 
   const handleTest = async () => {
@@ -49,12 +50,10 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
       playErrorBuzz();
       return;
     }
-
     playClickSound();
     setIsTesting(true);
     setTestStatus('idle');
     setTestErrorMsg('');
-
     try {
       const res = await testGeminiApiKey(keyInput.trim());
       if (res.success) {
@@ -62,12 +61,12 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
         playCashRegisterChime();
       } else {
         setTestStatus('error');
-        setTestErrorMsg(res.error || 'การเชื่อมต่อล้มเหลว');
+        setTestErrorMsg(res.error || 'การเชื่อมต่อไม่สำเร็จ');
         playErrorBuzz();
       }
     } catch (err) {
       setTestStatus('error');
-      setTestErrorMsg(err.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ');
+      setTestErrorMsg(err.message || 'เชื่อมต่อไม่สำเร็จ');
       playErrorBuzz();
     } finally {
       setIsTesting(false);
@@ -79,14 +78,8 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
     setStoredGeminiApiKey(keyInput.trim());
     setSavedSuccess(true);
     playCashRegisterChime();
-
-    if (onKeySaved) {
-      onKeySaved(keyInput.trim());
-    }
-
-    setTimeout(() => {
-      onClose();
-    }, 700);
+    onKeySaved?.(keyInput.trim());
+    setTimeout(() => onClose(), 600);
   };
 
   const handleRemove = () => {
@@ -94,54 +87,21 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
     setStoredGeminiApiKey('');
     setKeyInput('');
     setTestStatus('idle');
-    if (onKeySaved) {
-      onKeySaved('');
-    }
+    onKeySaved?.('');
   };
 
-  const hasActiveKey = Boolean(getActiveGeminiApiKey());
+  const hasPersonalKey = Boolean(getActiveGeminiApiKey());
 
   return (
     <div className="modal-overlay" onClick={onClose} style={{ zIndex: 10000 }}>
-      <div
-        className="modal-content animate-scale-up"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          maxWidth: 540,
-          borderRadius: 16,
-          boxShadow: '0 25px 60px rgba(0,0,0,0.25)',
-          overflow: 'hidden',
-          border: '1px solid var(--border-color)',
-        }}
-      >
-        {/* Header */}
-        <div
-          className="modal-header"
-          style={{
-            background: 'linear-gradient(135deg, #eff6ff 0%, #e0e7ff 100%)',
-            borderBottom: '1px solid #bfdbfe',
-            padding: '16px 20px',
-          }}
-        >
-          <div className="header-info flex items-center gap-3">
-            <div
-              className="brand-logo-wrap flex items-center justify-center rounded-full"
-              style={{
-                width: 42,
-                height: 42,
-                background: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)',
-                color: '#fff',
-                boxShadow: '0 4px 12px rgba(59, 130, 246, 0.35)',
-              }}
-            >
-              <Sparkles size={22} />
-            </div>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+        <div className="modal-header">
+          <div className="header-info">
+            <Key size={20} className="text-primary" />
             <div>
-              <h3 className="modal-title text-lg font-bold" style={{ color: '#1e3a8a' }}>
-                ตั้งค่า Google Gemini AI ผู้ช่วยอัจฉริยะ
-              </h3>
-              <p className="modal-subtitle text-xs" style={{ color: '#3b82f6' }}>
-                ช่วยอ่านฉลาก ตั้งชื่อสินค้า แนะนำหมวดหมู่ และราคาขายอัตโนมัติแม่นยำ 100%
+              <h3 className="modal-title">ตั้งค่าอ่านฉลากสินค้าด้วยภาพ (ขั้นสูง)</h3>
+              <p className="modal-subtitle">
+                ปกติไม่ต้องตั้งค่า ระบบใช้คีย์กลางให้ฟรีอัตโนมัติ
               </p>
             </div>
           </div>
@@ -150,186 +110,118 @@ function AiKeyConfigModalInner({ isOpen, onClose, onKeySaved }) {
           </button>
         </div>
 
-        <div className="modal-form-body p-4" style={{ background: 'var(--bg-surface)' }}>
-          {/* Active Status Badge */}
+        <div className="modal-form-body">
           <div
-            className="flex items-center justify-between p-3 mb-3 rounded-xl"
+            className="inline-alert mb-3"
             style={{
-              background: hasActiveKey ? '#f0fdf4' : '#f8fafc',
-              border: `1.5px solid ${hasActiveKey ? '#bbf7d0' : '#e2e8f0'}`,
+              background: hasPersonalKey || sharedStatus.configured ? '#ECFDF5' : '#F8FAFC',
+              borderColor: hasPersonalKey || sharedStatus.configured ? '#A7F3D0' : '#E5E7EB',
+              color: hasPersonalKey || sharedStatus.configured ? '#065F46' : '#374151',
             }}
           >
-            <div className="flex items-center gap-2">
-              <span
-                className="w-2.5 h-2.5 rounded-full"
-                style={{ background: hasActiveKey ? '#22c55e' : '#94a3b8' }}
-              />
-              <span className="text-xs font-bold text-gray-800">
-                สถานะ:{' '}
-                {hasActiveKey
-                  ? isUsingCentralDefaultKey() && !localStorage.getItem('paruay_gemini_api_key')
-                    ? '🟢 AI Gemini พร้อมทำงาน (เชื่อมต่อคีย์กลางอัตโนมัติทุกเครื่อง)'
-                    : '🟢 AI Gemini Vision พร้อมทำงานแล้ว'
-                  : '⚪ ยังไม่ได้ใส่ API Key'}
-              </span>
-            </div>
-            {hasActiveKey && (
-              <span className="text-xs px-2 py-0.5 rounded-full font-bold bg-green-100 text-green-800 flex items-center gap-1">
-                <ShieldCheck size={13} />{' '}
-                {isUsingCentralDefaultKey() && !localStorage.getItem('paruay_gemini_api_key')
-                  ? 'คีย์กลางประจำร้าน'
-                  : 'ฟรีและเสถียร'}
-              </span>
-            )}
+            <ShieldCheck size={18} className="shrink-0" />
+            <span>
+              {hasPersonalKey
+                ? 'กำลังใช้ Gemini API Key ส่วนตัวที่คุณกรอกไว้'
+                : sharedStatus.configured
+                ? 'พร้อมใช้งานแล้ว — ระบบใช้คีย์กลางของพารวยให้อัตโนมัติ ไม่ต้องกรอกเพิ่ม'
+                : sharedStatus.checked
+                ? 'ยังไม่ได้ตั้งค่าคีย์กลางบนเซิร์ฟเวอร์ (ระบบจะใช้อ่านตัวหนังสือในเครื่องแทน หรือกรอกคีย์ส่วนตัวด้านล่างได้)'
+                : 'กำลังตรวจสอบสถานะคีย์กลาง...'}
+            </span>
           </div>
 
-          {/* Guide Card: How to get FREE Google AI API Key */}
-          <div
-            className="p-3.5 mb-4 rounded-xl"
-            style={{
-              background: '#f8fafc',
-              border: '1px solid #cbd5e1',
-            }}
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <strong className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
-                <Zap size={14} className="text-amber-500" /> วิธีขอ Gemini API Key ฟรี (30 วินาที):
-              </strong>
+          <div className="pos-card-box mb-3" style={{ padding: '0.85rem', background: '#F8FAFC' }}>
+            <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+              <strong className="text-xs">ต้องการใช้คีย์ส่วนตัวแยกต่างหาก? (ไม่บังคับ)</strong>
               <a
                 href="https://aistudio.google.com/app/apikey"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn btn-primary btn-xs font-bold flex items-center gap-1 shadow-sm"
-                style={{
-                  background: 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)',
-                  color: '#fff',
-                  textDecoration: 'none',
-                }}
+                className="btn btn-secondary btn-xs"
+                style={{ textDecoration: 'none' }}
               >
-                <span>กดรับ API Key ฟรีที่นี่</span>
+                <span>เปิด Google AI Studio</span>
                 <ExternalLink size={12} />
               </a>
             </div>
-            <ol className="text-xs text-muted list-decimal list-inside space-y-1 pl-1">
-              <li>กดปุ่มสีน้ำเงินด้านบน เพื่อเปิดหน้า <b>Google AI Studio</b></li>
-              <li>ล็อกอินด้วยบัญชี Google แล้วกดปุ่ม <b>"Create API key"</b></li>
-              <li>คัดลอกรหัสที่ได้ (ขึ้นต้นด้วย <code>AIzaSy...</code>) มาวางในช่องด้านล่าง</li>
-            </ol>
+            <p className="text-xs text-muted">
+              คัดลอกคีย์ที่ขึ้นต้นด้วย <code>AIzaSy...</code> มาวางด้านล่าง หากต้องการใช้โควต้าส่วนตัวแยกจากผู้ใช้คนอื่น
+            </p>
           </div>
 
-          {/* Key Input Field */}
           <div className="form-group mb-3">
-            <label className="form-label font-bold text-sm flex items-center justify-between">
-              <span className="flex items-center gap-1.5">
-                <Key size={15} /> Google Gemini API Key:
-              </span>
+            <label className="form-label flex items-center justify-between">
+              <span>Google Gemini API Key (ส่วนตัว)</span>
               <button
                 type="button"
-                className="text-xs text-muted hover:text-primary flex items-center gap-1"
+                className="text-link-btn text-xs flex items-center gap-1"
                 onClick={() => setShowKey(!showKey)}
               >
                 {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
-                <span>{showKey ? 'ซ่อนรหัส' : 'แสดงรหัส'}</span>
+                <span>{showKey ? 'ซ่อน' : 'แสดง'}</span>
               </button>
             </label>
-            <div className="relative">
+            <div className="flex gap-2">
               <input
                 type={showKey ? 'text' : 'password'}
-                className="form-control font-mono text-sm"
-                placeholder="วางรหัส AIzaSy... ที่คัดลอกมาที่นี่"
+                className="form-control font-mono text-sm flex-1"
+                placeholder="เว้นว่างไว้เพื่อใช้คีย์กลาง"
                 value={keyInput}
                 onChange={(e) => {
                   setKeyInput(e.target.value);
                   setTestStatus('idle');
                 }}
-                style={{
-                  paddingRight: 95,
-                  letterSpacing: showKey ? 'normal' : '0.1em',
-                }}
               />
               <button
                 type="button"
-                className="btn btn-secondary btn-xs font-bold absolute right-1.5 top-1.5 bottom-1.5 my-auto"
+                className="btn btn-secondary btn-sm"
                 onClick={handleTest}
                 disabled={isTesting || !keyInput.trim()}
               >
-                {isTesting ? (
-                  <>
-                    <RefreshCw size={12} className="animate-spin" />
-                    <span>กำลังทดสอบ...</span>
-                  </>
-                ) : (
-                  <span>ทดสอบคีย์</span>
-                )}
+                {isTesting ? <RefreshCw size={14} className="animate-spin" /> : 'ทดสอบ'}
               </button>
             </div>
           </div>
 
-          {/* Test Status Feedback */}
           {testStatus === 'success' && (
-            <div
-              className="p-2.5 mb-3 rounded-lg flex items-center gap-2 text-xs font-bold text-green-800 bg-green-50 border border-green-200 animate-fade-in"
-            >
-              <CheckCircle2 size={16} className="text-green-600 shrink-0" />
-              <span>การเชื่อมต่อสมบูรณ์แบบ! AI พร้อมวิเคราะห์ภาพถ่ายสินค้าแล้ว</span>
+            <div className="inline-alert inline-alert-success mb-3">
+              <CheckCircle2 size={16} />
+              <span>เชื่อมต่อสำเร็จ</span>
             </div>
           )}
-
           {testStatus === 'error' && (
-            <div
-              className="p-2.5 mb-3 rounded-lg flex items-center gap-2 text-xs font-bold text-red-800 bg-red-50 border border-red-200 animate-fade-in"
-            >
-              <AlertCircle size={16} className="text-red-600 shrink-0" />
-              <span>{testErrorMsg || 'API Key ไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง'}</span>
+            <div className="inline-alert inline-alert-danger mb-3">
+              <AlertCircle size={16} />
+              <span>{testErrorMsg}</span>
             </div>
           )}
-
           {savedSuccess && (
-            <div
-              className="p-2.5 mb-3 rounded-lg flex items-center gap-2 text-xs font-bold text-blue-800 bg-blue-50 border border-blue-200 animate-fade-in"
-            >
-              <CheckCircle2 size={16} className="text-blue-600 shrink-0" />
-              <span>บันทึก API Key เรียบร้อยแล้ว!</span>
+            <div className="inline-alert inline-alert-success mb-3">
+              <CheckCircle2 size={16} />
+              <span>บันทึกแล้ว</span>
             </div>
           )}
         </div>
 
-        {/* Modal Actions */}
-        <div
-          className="modal-actions p-3 flex items-center justify-between gap-2"
-          style={{
-            borderTop: '1px solid var(--border-color)',
-            background: 'var(--bg-surface-elevated, #f8fafc)',
-          }}
-        >
-          {hasActiveKey ? (
-            <button
-              type="button"
-              className="btn btn-outline-danger btn-sm text-xs font-bold"
-              onClick={handleRemove}
-            >
-              ล้างคีย์ออก
+        <div className="modal-actions flex items-center justify-between gap-2">
+          {hasPersonalKey ? (
+            <button type="button" className="btn btn-outline-danger btn-sm" onClick={handleRemove}>
+              กลับไปใช้คีย์กลาง
             </button>
           ) : (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
-              ไว้ทีหลัง
+              ปิด
             </button>
           )}
-
-          <div className="flex items-center gap-2">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>
-              ยกเลิก
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm font-bold flex items-center gap-1.5 shadow-sm"
-              onClick={handleSave}
-              disabled={!keyInput.trim()}
-            >
-              <Sparkles size={14} />
-              <span>บันทึกและเปิดใช้งาน AI</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleSave}
+            disabled={!keyInput.trim()}
+          >
+            บันทึกคีย์ส่วนตัว
+          </button>
         </div>
       </div>
     </div>

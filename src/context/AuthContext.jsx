@@ -172,8 +172,13 @@ export function AuthProvider({ children }) {
           return [...prev, nextUser];
         });
 
-        // Best-effort profile & cloud stores fetch (even if 0 stores yet, user MUST be logged in to enter Onboarding!)
-        await ensureCloudProfile(cloudUser).catch(() => {});
+        // Best-effort profile & cloud stores fetch (also reads server-side is_platform_admin flag!)
+        const profRes = await ensureCloudProfile(cloudUser).catch(() => ({ ok: false, isPlatformAdmin: false }));
+        if (profRes?.isPlatformAdmin) {
+          setUsers((prev) =>
+            prev.map((u) => (u.id === cloudUser.id ? { ...u, isPlatformAdmin: true } : u))
+          );
+        }
         const cloudStoresRes = await fetchUserCloudStores(cloudUser.id).catch(() => ({ ok: false, stores: [] }));
         if (!active) return;
 
@@ -405,7 +410,7 @@ export function AuthProvider({ children }) {
         });
         if (!error && data?.user) {
           recordLoginAttempt(true);
-          await ensureCloudProfile(data.user);
+          const profRes = await ensureCloudProfile(data.user).catch(() => ({ isPlatformAdmin: false }));
           const cloudStoresRes = await fetchUserCloudStores(data.user.id);
           const cloudStores = cloudStoresRes.ok ? cloudStoresRes.stores : [];
 
@@ -415,7 +420,7 @@ export function AuthProvider({ children }) {
             fullName: data.user.user_metadata?.full_name || cleanEmail.split('@')[0],
             authProvider: 'supabase',
             emailVerified: Boolean(data.user.email_confirmed_at),
-            isPlatformAdmin: false,
+            isPlatformAdmin: Boolean(profRes?.isPlatformAdmin),
             devices: [{ id: 'dev_' + Date.now(), label: 'อุปกรณ์ปัจจุบัน', lastActiveAt: new Date().toISOString(), current: true }],
             createdAt: data.user.created_at || new Date().toISOString(),
           };

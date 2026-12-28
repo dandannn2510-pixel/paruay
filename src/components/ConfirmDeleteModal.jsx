@@ -78,34 +78,34 @@ function ConfirmDeleteModalInner({
           border: '1px solid var(--border-color)',
         }}
       >
-        {/* Header with Warning Style */}
+        {/* Clean flat warning header */}
         <div
           className="modal-header"
           style={{
-            background: 'linear-gradient(135deg, #fff1f2 0%, #ffe4e6 100%)',
-            borderBottom: '1px solid #fecdd3',
+            background: '#FEF2F2',
+            borderBottom: '1px solid #FECACA',
             padding: '16px 20px',
           }}
         >
           <div className="header-info flex items-center gap-3">
             <div
-              className="brand-logo-wrap flex items-center justify-center rounded-full"
+              className="flex items-center justify-center"
               style={{
-                width: 42,
-                height: 42,
-                background: '#e11d48',
+                width: 40,
+                height: 40,
+                borderRadius: 10,
+                background: '#C62828',
                 color: '#fff',
-                boxShadow: '0 4px 10px rgba(225, 29, 72, 0.3)',
               }}
             >
-              <Trash2 size={22} />
+              <Trash2 size={20} />
             </div>
             <div>
-              <h3 className="modal-title text-lg font-bold" style={{ color: '#9f1239' }}>
-                จัดการหรือลบสินค้าออกจากระบบ
+              <h3 className="modal-title text-lg font-bold" style={{ color: '#991B1B' }}>
+                จัดการหรือลบสินค้าออกจากร้าน
               </h3>
-              <p className="modal-subtitle text-xs" style={{ color: '#be123c' }}>
-                เลือกระหว่าง "พักการจำหน่าย" หรือ "ลบออกจากระบบถาวร"
+              <p className="modal-subtitle text-xs" style={{ color: '#B91C1C' }}>
+                เลือกระหว่างพักการขายชั่วคราว หรือลบถาวร
               </p>
             </div>
           </div>

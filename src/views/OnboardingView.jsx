@@ -233,8 +233,8 @@ export function OnboardingView({ onComplete }) {
                 </strong>
               </div>
               <div className="summary-row">
-                <span>แพ็กเกจเริ่มต้น</span>
-                <strong>ฟรี (0 บาท/เดือน — ส่งออกข้อมูลได้ตลอด)</strong>
+                <span>การใช้งาน</span>
+                <strong>เวอร์ชันทดลองใช้ฟรี (เปิดครบทุกฟังก์ชัน ส่งออกข้อมูลได้ตลอด)</strong>
               </div>
             </div>
 
