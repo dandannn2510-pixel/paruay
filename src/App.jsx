@@ -137,7 +137,10 @@ export default function App() {
     userRole,
     setUserRole,
     isOnline,
+    cloudSyncStatus,
+    lastSyncError,
     pendingSyncCount,
+    triggerSyncNow,
     resetDemoStore,
   } = useStore();
 
@@ -361,20 +364,35 @@ export default function App() {
         </div>
 
         <div className="header-right-badges">
-          {/* Online / Offline Sync Indicator */}
-          <span
-            className={`sync-pill ${isOnline ? 'online' : 'offline'}`}
-            title={isOnline ? 'เชื่อมต่อออนไลน์แล้ว' : 'กำลังทำงานออฟไลน์ (บันทึกในเครื่อง)'}
+          {/* Online / Cloud Sync Status Button (click to sync immediately across devices) */}
+          <button
+            type="button"
+            className={`sync-pill ${isOnline && cloudSyncStatus !== 'attention' ? 'online' : 'offline'}`}
+            onClick={() => triggerSyncNow()}
+            title={
+              !isOnline
+                ? 'กำลังทำงานออฟไลน์ (บันทึกในเครื่อง)'
+                : lastSyncError
+                ? `ซิงก์มีปัญหา: ${lastSyncError} — แตะเพื่อลองซิงก์ใหม่`
+                : 'แตะเพื่อดึงข้อมูลล่าสุดจากคลาวด์ทันที'
+            }
+            style={{ cursor: 'pointer', border: 'none' }}
           >
             {isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}
             <span className="hide-on-mobile">
               {!isOnline
                 ? 'ออฟไลน์'
+                : cloudSyncStatus === 'syncing'
+                ? 'กำลังซิงก์...'
+                : cloudSyncStatus === 'attention'
+                ? 'แตะซิงก์ใหม่'
                 : pendingSyncCount > 0
                 ? `รอซิงก์ ${pendingSyncCount}`
+                : activeStore?.cloudBacked
+                ? 'ซิงก์คลาวด์แล้ว'
                 : 'พร้อมขาย'}
             </span>
-          </span>
+          </button>
 
           {/* Quick Guide / Walkthrough Button */}
           <button

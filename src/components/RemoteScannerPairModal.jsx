@@ -24,7 +24,9 @@ export function RemoteScannerPairModal(props) {
 function RemoteScannerPairModalInner({
   onClose,
   pairCode,
+  channelState = 'connecting',
   onGenerateNewCode,
+  onDisconnectHost,
   clientStatus,
   recentRemoteScans = [],
 }) {
@@ -104,10 +106,17 @@ function RemoteScannerPairModalInner({
               ) : (
                 <>
                   <strong className="text-warning text-sm flex items-center gap-1">
-                    <Wifi size={16} className="animate-pulse" /> รอเชื่อมต่อจากมือถือ...
+                    <Wifi size={16} className="animate-pulse" />{' '}
+                    {channelState === 'unavailable'
+                      ? 'ยังไม่ได้เชื่อมต่อคลาวด์สำหรับปืนสแกนไร้สาย'
+                      : channelState === 'error'
+                      ? 'สัญญาณขาดหาย กำลังเชื่อมต่อใหม่...'
+                      : channelState === 'ready'
+                      ? `เปิดห้อง ${pairCode} แล้ว — รอเชื่อมต่อจากมือถือ...`
+                      : `กำลังเปิดห้องเชื่อมต่อ ${pairCode}...`}
                   </strong>
                   <span className="text-xs text-muted">
-                    เปิดกล้องมือถือส่อง QR Code ด้านล่างนี้ หรือกรอกรหัส PIN 4 ตัว
+                    เปิดกล้องมือถือส่อง QR Code ด้านล่าง หรือเปิดเมนู "ปืนสแกนมือถือ" แล้วกรอกเลข {pairCode} (ปิดหน้าต่างนี้ได้ ระบบยังเปิดรอรับให้ตลอด)
                   </span>
                 </>
               )}
@@ -216,12 +225,21 @@ function RemoteScannerPairModalInner({
 
         {/* Modal Footer */}
         <div className="modal-actions">
+          {onDisconnectHost && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onDisconnectHost}
+            >
+              ปิดการรับสแกน
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-primary w-full btn-large font-bold"
+            className="btn btn-primary flex-1 btn-large font-bold"
             onClick={onClose}
           >
-            {isConnected ? 'เริ่มใช้งาน (ปิดหน้าต่างนี้)' : 'ปิดหน้าต่าง'}
+            {isConnected ? 'กลับไปหน้าคิดเงิน (เชื่อมค้างไว้)' : 'ซ่อนหน้าต่างนี้ (เปิดรอรับต่อ)'}
           </button>
         </div>
       </div>

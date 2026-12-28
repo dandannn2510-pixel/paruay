@@ -111,7 +111,12 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
       return;
     }
 
-    if (duplicateMatch && (duplicateMatch.type === 'barcode' || duplicateMatch.type === 'unit_barcode')) {
+    if (
+      duplicateMatch &&
+      (duplicateMatch.type === 'barcode' ||
+        duplicateMatch.type === 'alias_barcode' ||
+        duplicateMatch.type === 'unit_barcode')
+    ) {
       alert(`บาร์โค้ดนี้เคยเพิ่มไว้แล้วในชื่อ "${duplicateMatch.product.name}" (ราคา ${duplicateMatch.product.sellPrice} บาท)`);
       return;
     }

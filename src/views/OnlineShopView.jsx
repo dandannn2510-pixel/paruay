@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore, loadPublicStoreCatalog } from '../context/StoreContext';
+import { fetchPublicCloudStoreBySlug } from '../services/cloudStore';
 import { formatBaht } from '../utils/money';
 
 const ORDER_STATUS_TH = {
@@ -36,7 +37,10 @@ const ORDER_STATUS_TH = {
 export function PublicOnlineShopView({ slug, onBack }) {
   const { getPublicStoreBySlug } = useAuth();
   const { createOnlineOrder, onlineOrders } = useStore();
-  const store = getPublicStoreBySlug(slug);
+  const localStore = getPublicStoreBySlug(slug);
+  const [cloudStore, setCloudStore] = useState(null);
+  const [loadingStore, setLoadingStore] = useState(!localStore);
+  const store = localStore || cloudStore;
 
   const [catalog, setCatalog] = useState([]);
   const [search, setSearch] = useState('');
@@ -48,9 +52,42 @@ export function PublicOnlineShopView({ slug, onBack }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let active = true;
+    if (localStore) {
+      setLoadingStore(false);
+      return;
+    }
+    setLoadingStore(true);
+    fetchPublicCloudStoreBySlug(slug)
+      .then((found) => {
+        if (active) {
+          setCloudStore(found);
+          setLoadingStore(false);
+        }
+      })
+      .catch(() => {
+        if (active) setLoadingStore(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, localStore]);
+
+  useEffect(() => {
     if (!store?.id) return;
     loadPublicStoreCatalog(store.id).then(setCatalog);
   }, [store?.id]);
+
+  if (loadingStore) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card text-center">
+          <Store size={36} className="text-muted mx-auto mb-2" />
+          <h2>กำลังโหลดหน้าร้านออนไลน์...</h2>
+        </div>
+      </div>
+    );
+  }
 
   if (!store) {
     return (

@@ -23,12 +23,28 @@ import { hashSecret, verifySecret, generateIdempotencyKey } from '../utils/crypt
 import { bahtToSatang, satangToBaht, calcLineTotalSatang, getBangkokDateKey } from '../utils/money';
 import { idbGet, idbSet, listSyncOps } from '../services/localDb';
 import { queueOfflineOperation, flushSyncQueue, getActiveDbProvider } from '../services/syncEngine';
-import { hydrateStoreFromCloud, upsertCloudStoreProduct } from '../services/cloudStore';
+import {
+  hydrateStoreFromCloud,
+  upsertCloudStoreProduct,
+  upsertCloudStoreProductsBatch,
+  deleteCloudStoreProduct,
+  upsertCloudExpense,
+  deleteCloudExpense,
+  createStoreSyncChannel,
+  fetchPublicCloudCatalog,
+  isValidUuid,
+  createUuid,
+} from '../services/cloudStore';
 import { buildCartItem, executeCheckout, executeRefundOrVoid, executeRestock } from '../services/posEngine';
 import { useAuth } from './AuthContext';
 import { PERMISSIONS, hasPermission, normalizeRole } from '../utils/rbac';
 
 const StoreContext = createContext(null);
+const INITIAL_MOCK_IDS = new Set(INITIAL_PRODUCTS.map((p) => p.id));
+
+function isMockStarterProduct(p) {
+  return Boolean(p && INITIAL_MOCK_IDS.has(p.id));
+}
 
 function makePrefix(storeId) {
   if (!storeId || storeId === 'store_legacy') return 'paruay_pos_';
@@ -69,7 +85,7 @@ function StoreProviderInner({ children, auth }) {
   const setupMethod = activeStore?.setupMethod || 'starter_pack';
 
   const loadInitialProducts = useCallback(
-    (targetStoreId, targetPrefix, method) => {
+    (targetStoreId, targetPrefix, method, isCloudStore = false) => {
       if (targetStoreId === 'guest') return [];
       const saved = readLs(targetPrefix + 'products', null);
       if (Array.isArray(saved)) {
@@ -84,7 +100,12 @@ function StoreProviderInner({ children, auth }) {
             minStockAlert: Number(p.minStockAlert) || 0,
             active: p.active !== false,
             units: Array.isArray(p.units) ? p.units : [],
+            aliasBarcodes: Array.isArray(p.aliasBarcodes) ? p.aliasBarcodes : [],
           }));
+      }
+      // CRITICAL: Cloud-backed stores MUST load from Supabase (never inject fake mock INITIAL_PRODUCTS on a 2nd device!)
+      if (isCloudStore) {
+        return [];
       }
       if (targetStoreId !== 'store_demo' && method !== 'starter_pack') {
         return [];
@@ -95,7 +116,10 @@ function StoreProviderInner({ children, auth }) {
   );
 
   // Store-scoped states
-  const [products, setProducts] = useState(() => loadInitialProducts(storeId, prefix, setupMethod));
+  const isCloudBackedStore = Boolean(activeStore?.cloudBacked && !isDemoMode && isValidUuid(storeId));
+  const [products, setProducts] = useState(() => loadInitialProducts(storeId, prefix, setupMethod, isCloudBackedStore));
+  const productsRef = useRef(products);
+  productsRef.current = products;
   const [categories] = useState(INITIAL_CATEGORIES);
   const [suppliers, setSuppliers] = useState(() => readLs(prefix + 'suppliers', INITIAL_SUPPLIERS));
   const [settings, setSettings] = useState(() => ({
@@ -122,12 +146,72 @@ function StoreProviderInner({ children, auth }) {
   );
   const [isCloudConnected, setIsCloudConnected] = useState(() => Boolean(getSupabaseClient()));
   const [cloudSyncStatus, setCloudSyncStatus] = useState('local'); // 'local' | 'connected' | 'syncing' | 'offline' | 'attention'
+  const [lastSyncError, setLastSyncError] = useState('');
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [activeBranchId, setActiveBranchId] = useState(
     () => activeStore?.branches?.[0]?.id || 'branch_main'
   );
 
   const [hydratedStoreId, setHydratedStoreId] = useState(null);
+  const syncChannelRef = useRef(null);
+
+  const notifyPeers = useCallback((entity = 'products') => {
+    try {
+      syncChannelRef.current?.notifyChange?.(entity);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Push single product mutation to Supabase immediately (with offline queue fallback so edits NEVER get lost!)
+  const persistProductToCloud = useCallback(
+    async (prod) => {
+      if (!isCloudBackedStore || !prod) return;
+      const res = await upsertCloudStoreProduct(storeId, prod);
+      if (res.ok) {
+        setLastSyncError('');
+        setCloudSyncStatus('connected');
+        notifyPeers('products');
+      } else {
+        setLastSyncError(res.reason || 'ซิงก์สินค้าไม่สำเร็จ');
+        setCloudSyncStatus('attention');
+        await queueOfflineOperation({
+          storeId,
+          idempotencyKey: generateIdempotencyKey('prod_upsert'),
+          type: 'product_upsert',
+          payload: prod,
+        });
+        const ops = await listSyncOps(storeId);
+        setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
+      }
+    },
+    [isCloudBackedStore, storeId, notifyPeers]
+  );
+
+  // Delete product from Supabase immediately (with offline queue fallback)
+  const removeProductFromCloud = useCallback(
+    async (productId) => {
+      if (!isCloudBackedStore || !isValidUuid(productId)) return;
+      const res = await deleteCloudStoreProduct(storeId, productId);
+      if (res.ok) {
+        setLastSyncError('');
+        setCloudSyncStatus('connected');
+        notifyPeers('products');
+      } else {
+        setLastSyncError(res.reason || 'ลบสินค้าบนคลาวด์ไม่สำเร็จ');
+        setCloudSyncStatus('attention');
+        await queueOfflineOperation({
+          storeId,
+          idempotencyKey: generateIdempotencyKey('prod_del'),
+          type: 'product_delete',
+          payload: { productId },
+        });
+        const ops = await listSyncOps(storeId);
+        setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
+      }
+    },
+    [isCloudBackedStore, storeId, notifyPeers]
+  );
 
   // Reload all tenant state cleanly whenever activeStore changes (strict multi-tenant boundary!)
   useEffect(() => {
@@ -138,8 +222,17 @@ function StoreProviderInner({ children, auth }) {
       const idbBundle = await idbGet(`tenant_bundle_${storeId}`);
       if (cancelled) return;
 
+      let localProducts = [];
+      let localSales = [];
+      let localExpenses = [];
+
       if (idbBundle && idbBundle.storeId === storeId) {
-        setProducts(Array.isArray(idbBundle.products) ? idbBundle.products : loadInitialProducts(storeId, prefix, setupMethod));
+        localProducts = Array.isArray(idbBundle.products)
+          ? idbBundle.products
+          : loadInitialProducts(storeId, prefix, setupMethod, isCloudBackedStore);
+        localSales = Array.isArray(idbBundle.salesHistory) ? idbBundle.salesHistory : [];
+        localExpenses = Array.isArray(idbBundle.expenses) ? idbBundle.expenses : [];
+        setProducts(localProducts);
         setSuppliers(Array.isArray(idbBundle.suppliers) ? idbBundle.suppliers : INITIAL_SUPPLIERS);
         setSettings({
           ...INITIAL_SETTINGS,
@@ -150,16 +243,19 @@ function StoreProviderInner({ children, auth }) {
         setShiftHistory(Array.isArray(idbBundle.shiftHistory) ? idbBundle.shiftHistory : []);
         setCart(Array.isArray(idbBundle.cart) ? idbBundle.cart : []);
         setParkedBills(Array.isArray(idbBundle.parkedBills) ? idbBundle.parkedBills : []);
-        setSalesHistory(Array.isArray(idbBundle.salesHistory) ? idbBundle.salesHistory : []);
+        setSalesHistory(localSales);
         setStockMovements(Array.isArray(idbBundle.stockMovements) ? idbBundle.stockMovements : []);
-        setExpenses(Array.isArray(idbBundle.expenses) ? idbBundle.expenses : []);
+        setExpenses(localExpenses);
         setCustomers(Array.isArray(idbBundle.customers) ? idbBundle.customers : []);
         setPromotions(Array.isArray(idbBundle.promotions) ? idbBundle.promotions : []);
         setOnlineOrders(Array.isArray(idbBundle.onlineOrders) ? idbBundle.onlineOrders : []);
         setIncompleteQueue(Array.isArray(idbBundle.incompleteQueue) ? idbBundle.incompleteQueue : []);
       } else {
         const lsSettings = readLs(prefix + 'settings', {});
-        setProducts(loadInitialProducts(storeId, prefix, setupMethod));
+        localProducts = loadInitialProducts(storeId, prefix, setupMethod, isCloudBackedStore);
+        localSales = readLs(prefix + 'sales_history', []);
+        localExpenses = readLs(prefix + 'expenses', []);
+        setProducts(localProducts);
         setSuppliers(readLs(prefix + 'suppliers', INITIAL_SUPPLIERS));
         setSettings({
           ...INITIAL_SETTINGS,
@@ -170,23 +266,80 @@ function StoreProviderInner({ children, auth }) {
         setShiftHistory(readLs(prefix + 'shift_history', []));
         setCart(readLs(prefix + 'cart', []));
         setParkedBills(readLs(prefix + 'parked_bills', []));
-        setSalesHistory(readLs(prefix + 'sales_history', []));
+        setSalesHistory(localSales);
         setStockMovements(readLs(prefix + 'stock_movements', []));
-        setExpenses(readLs(prefix + 'expenses', []));
+        setExpenses(localExpenses);
         setCustomers(readLs(prefix + 'customers', []));
         setPromotions(readLs(prefix + 'promotions', []));
         setOnlineOrders(readLs(prefix + 'online_orders', []));
         setIncompleteQueue(readLs(prefix + 'incomplete_queue', []));
       }
-      // If store is backed by real Supabase Cloud, hydrate cross-device records
-      if (activeStore?.cloudBacked && !cancelled) {
+
+      // If store is backed by real Supabase Cloud, flush pending queue first then reconcile authoritatively!
+      if (isCloudBackedStore && !cancelled) {
+        setCloudSyncStatus('syncing');
+        await flushSyncQueue(storeId, { isDemoStore: false }).catch(() => {});
         const cloud = await hydrateStoreFromCloud(storeId);
         if (cloud.ok && !cancelled) {
-          if (cloud.products.length > 0) setProducts(cloud.products);
-          if (cloud.salesHistory.length > 0) setSalesHistory(cloud.salesHistory);
-          if (cloud.expenses.length > 0) setExpenses(cloud.expenses);
+          // One-time safe migration: if this device has real user-added products that never reached Supabase
+          // (e.g. created before Migration 003 or with non-UUID IDs), upload them so EVERY device stays identical!
+          const cloudIds = new Set(cloud.products.map((p) => p.id));
+          const cloudBarcodes = new Set(
+            cloud.products.map((p) => String(p.barcode || '').trim()).filter(Boolean)
+          );
+
+          const unsyncedLocalReal = localProducts.filter((p) => {
+            if (!p || !p.name || isMockStarterProduct(p)) return false;
+            if (cloudIds.has(p.id)) return false;
+            const bc = String(p.barcode || '').trim();
+            if (bc && cloudBarcodes.has(bc)) return false;
+            // Only auto-upload legacy non-UUID items or items explicitly flagged pending sync,
+            // OR when cloud is completely empty on this store (first cloud push)
+            return cloud.products.length === 0 || !isValidUuid(p.id) || p._pendingCloudSync;
+          });
+
+          if (unsyncedLocalReal.length > 0) {
+            const migrated = unsyncedLocalReal.map((p) => {
+              const next = {
+                ...p,
+                id: isValidUuid(p.id) ? p.id : createUuid(),
+              };
+              delete next._pendingCloudSync;
+              return next;
+            });
+            const batchRes = await upsertCloudStoreProductsBatch(storeId, migrated);
+            if (batchRes.ok) {
+              const refreshed = await hydrateStoreFromCloud(storeId);
+              if (refreshed.ok && !cancelled) {
+                setProducts(refreshed.products);
+                notifyPeers('products');
+              } else {
+                setProducts([...migrated, ...cloud.products]);
+              }
+            } else {
+              setProducts([...migrated, ...cloud.products]);
+              setLastSyncError(batchRes.reason || '');
+            }
+          } else {
+            // Authoritative cloud list (even when 0 items — removes ghost/mock INITIAL_PRODUCTS on 2nd device!)
+            setProducts(cloud.products);
+          }
+
+          // Merge cloud sales with any unsynced local sales (by idempotencyKey)
+          if (cloud.salesHistory.length > 0 || localSales.length === 0) {
+            const cloudKeys = new Set(cloud.salesHistory.map((s) => s.idempotencyKey || s.id));
+            const unsyncedLocalSales = localSales.filter(
+              (s) => s.idempotencyKey && !cloudKeys.has(s.idempotencyKey)
+            );
+            setSalesHistory([...unsyncedLocalSales, ...cloud.salesHistory]);
+          }
+          setExpenses(cloud.expenses);
           if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
+          setLastSyncError('');
           setCloudSyncStatus('connected');
+        } else if (!cancelled) {
+          setLastSyncError(cloud.reason || 'ดึงข้อมูลจากคลาวด์ไม่สำเร็จ');
+          setCloudSyncStatus('attention');
         }
       }
       setActiveBranchId(activeStore?.branches?.[0]?.id || 'branch_main');
@@ -201,7 +354,7 @@ function StoreProviderInner({ children, auth }) {
     return () => {
       cancelled = true;
     };
-  }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, activeStore?.cloudBacked, loadInitialProducts]);
+  }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, isCloudBackedStore, loadInitialProducts, notifyPeers]);
 
   // Persist tenant bundle to IndexedDB + lightweight localStorage mirror (DEBOUNCED 450ms to prevent mobile UI freeze on every tap!)
   const persistTimerRef = useRef(null);
@@ -288,23 +441,54 @@ function StoreProviderInner({ children, auth }) {
       isDemoStore: isDemoMode,
       onStatusChange: (st) => setCloudSyncStatus(st),
     });
-    if (!isDemoMode && activeStore?.cloudBacked && /^[0-9a-f-]{36}$/i.test(String(storeId))) {
+    if (isCloudBackedStore) {
       const cloud = await hydrateStoreFromCloud(storeId);
       if (cloud.ok) {
-        if (cloud.products.length > 0) setProducts(cloud.products);
-        if (cloud.salesHistory.length > 0) setSalesHistory(cloud.salesHistory);
-        if (cloud.expenses.length > 0) setExpenses(cloud.expenses);
+        setProducts(cloud.products);
+        setSalesHistory((prevLocal) => {
+          const cloudKeys = new Set(cloud.salesHistory.map((s) => s.idempotencyKey || s.id));
+          const unsynced = prevLocal.filter((s) => s.idempotencyKey && !cloudKeys.has(s.idempotencyKey));
+          return [...unsynced, ...cloud.salesHistory];
+        });
+        setExpenses(cloud.expenses);
         if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
+        setLastSyncError('');
         setCloudSyncStatus('connected');
+      } else {
+        setLastSyncError(cloud.reason || 'ดึงข้อมูลจากคลาวด์ไม่สำเร็จ');
+        setCloudSyncStatus('attention');
       }
     }
     const ops = await listSyncOps(storeId);
     setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
-    if (!isDemoMode && getActiveDbProvider() === 'local') {
+    if (!isDemoMode && !isCloudBackedStore && getActiveDbProvider() === 'local') {
       setCloudSyncStatus('local');
     }
     return res;
-  }, [storeId, isDemoMode, activeStore?.cloudBacked]);
+  }, [storeId, isDemoMode, isCloudBackedStore]);
+
+  // Live Cross-Device Realtime Sync Channel (Broadcast + postgres_changes)
+  useEffect(() => {
+    if (!isCloudBackedStore) {
+      syncChannelRef.current = null;
+      return undefined;
+    }
+    let debounceTimer = null;
+    const channel = createStoreSyncChannel(storeId, {
+      onRemoteChange: () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          triggerSyncNow();
+        }, 250);
+      },
+    });
+    syncChannelRef.current = channel;
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      channel.destroy();
+      syncChannelRef.current = null;
+    };
+  }, [isCloudBackedStore, storeId, triggerSyncNow]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -316,7 +500,7 @@ function StoreProviderInner({ children, auth }) {
       setCloudSyncStatus('offline');
     };
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && activeStore?.cloudBacked && !isDemoMode) {
+      if (document.visibilityState === 'visible' && isCloudBackedStore) {
         triggerSyncNow();
       }
     };
@@ -328,7 +512,7 @@ function StoreProviderInner({ children, auth }) {
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [triggerSyncNow, activeStore?.cloudBacked, isDemoMode]);
+  }, [triggerSyncNow, isCloudBackedStore]);
 
   // SECURITY: Only Demo mode uses a default PIN ('1234'). Real stores require owner to set their own PIN!
   useEffect(() => {
@@ -637,13 +821,17 @@ function StoreProviderInner({ children, auth }) {
         });
       }
 
-      // Queue for offline-first sync
+      // Queue for offline-first sync & notify peer devices after sale completes
       queueOfflineOperation({
         storeId,
         idempotencyKey: enrichedSale.idempotencyKey,
         type: 'sale',
         payload: enrichedSale,
-      }).then(() => triggerSyncNow());
+      }).then(() =>
+        triggerSyncNow().then(() => {
+          notifyPeers('sales');
+        })
+      );
     }
 
     if (settings.soundEnabled) playCashRegisterChime();
@@ -669,6 +857,17 @@ function StoreProviderInner({ children, auth }) {
     setSalesHistory(res.nextSalesHistory);
     if (res.newMovements.length > 0) {
       setStockMovements((prev) => [...res.newMovements, ...prev]);
+      if (isCloudBackedStore) {
+        const touchedIds = new Set(res.newMovements.map((m) => m.productId).filter(Boolean));
+        const touchedProducts = res.nextProducts.filter((p) => touchedIds.has(p.id));
+        if (touchedProducts.length > 0) {
+          upsertCloudStoreProductsBatch(storeId, touchedProducts)
+            .then((r) => {
+              if (r.ok) notifyPeers('products');
+            })
+            .catch(() => {});
+        }
+      }
     }
     return { success: true };
   };
@@ -701,6 +900,10 @@ function StoreProviderInner({ children, auth }) {
     if (!res.success) return false;
     setProducts(res.nextProducts);
     setStockMovements((prev) => [res.movement, ...prev]);
+    const updatedProd = res.nextProducts.find((p) => p.id === productId);
+    if (updatedProd) {
+      persistProductToCloud(updatedProd);
+    }
     return true;
   };
 
@@ -715,15 +918,17 @@ function StoreProviderInner({ children, auth }) {
     const parsedCounted = Number(countedStock);
     if (!Number.isFinite(parsedCounted) || parsedCounted < 0) return false;
 
-    const targetProduct = products.find((p) => p.id === productId);
+    const targetProduct = productsRef.current.find((p) => p.id === productId);
     if (!targetProduct) return false;
 
     const oldStock = Number(targetProduct.stock) || 0;
     const diff = Number((parsedCounted - oldStock).toFixed(4));
+    const updatedProd = { ...targetProduct, stock: parsedCounted };
 
     setProducts((prev) =>
-      prev.map((p) => (p.id === productId ? { ...p, stock: parsedCounted } : p))
+      prev.map((p) => (p.id === productId ? updatedProd : p))
     );
+    persistProductToCloud(updatedProd);
 
     if (diff !== 0) {
       setStockMovements((prev) => [
@@ -784,10 +989,7 @@ function StoreProviderInner({ children, auth }) {
         return { ...dup.product, _duplicate: true, _duplicateType: dup.type };
       }
     }
-    const newId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : 'prod_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    const newId = createUuid();
     const newProduct = {
       id: newId,
       active: true,
@@ -804,9 +1006,7 @@ function StoreProviderInner({ children, auth }) {
       minStockAlert: Number(productData.minStockAlert) || 0,
     };
     setProducts((prev) => [newProduct, ...prev]);
-    if (activeStore?.cloudBacked) {
-      upsertCloudStoreProduct(storeId, newProduct).catch(() => {});
-    }
+    persistProductToCloud(newProduct);
     return newProduct;
   };
 
@@ -830,27 +1030,21 @@ function StoreProviderInner({ children, auth }) {
       };
     }
 
-    let linkedProduct = null;
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        const existing = Array.isArray(p.aliasBarcodes) ? p.aliasBarcodes : [];
-        const nextAliases =
-          String(p.barcode || '').trim() === cleanBarcode || existing.includes(cleanBarcode)
-            ? existing
-            : [...existing, cleanBarcode];
-        linkedProduct = { ...p, aliasBarcodes: nextAliases };
-        return linkedProduct;
-      })
-    );
+    const existingProd = productsRef.current.find((p) => p.id === productId);
+    if (!existingProd) {
+      return { success: false, error: 'ไม่พบสินค้านี้ในร้าน' };
+    }
 
-    if (!linkedProduct) {
-      linkedProduct = products.find((p) => p.id === productId) || null;
-    }
-    if (linkedProduct && activeStore?.cloudBacked) {
-      upsertCloudStoreProduct(storeId, linkedProduct).catch(() => {});
-    }
-    return { success: Boolean(linkedProduct), product: linkedProduct };
+    const existingAliases = Array.isArray(existingProd.aliasBarcodes) ? existingProd.aliasBarcodes : [];
+    const nextAliases =
+      String(existingProd.barcode || '').trim() === cleanBarcode || existingAliases.includes(cleanBarcode)
+        ? existingAliases
+        : [...existingAliases, cleanBarcode];
+    const linkedProduct = { ...existingProd, aliasBarcodes: nextAliases };
+
+    setProducts((prev) => prev.map((p) => (p.id === productId ? linkedProduct : p)));
+    persistProductToCloud(linkedProduct);
+    return { success: true, product: linkedProduct };
   };
 
   // ---------- INCOMPLETE PRODUCT QUEUE (FOR BULK SCAN MODE) ----------
@@ -880,11 +1074,12 @@ function StoreProviderInner({ children, auth }) {
   const bulkImportProducts = (validRows) => {
     if (!hasPermission(userRole, PERMISSIONS.PRODUCT_HUB_IMPORT)) return null;
     const batchId = 'imp_' + Date.now();
-    const created = validRows.map((row, idx) => ({
-      id: `prod_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 4)}`,
+    const created = validRows.map((row) => ({
+      id: createUuid(),
       importBatchId: batchId,
       name: row.name,
       barcode: String(row.barcode || '').trim(),
+      aliasBarcodes: [],
       categoryId: row.categoryId || 'cat_dry_food',
       type: row.type || 'packaged',
       isWeighted: Boolean(row.isWeighted),
@@ -899,72 +1094,79 @@ function StoreProviderInner({ children, auth }) {
       publishOnline: false,
     }));
     setProducts((prev) => [...created, ...prev]);
-    setLastImportBatch({ batchId, count: created.length, createdAt: new Date().toISOString() });
+    setLastImportBatch({
+      batchId,
+      ids: created.map((c) => c.id),
+      count: created.length,
+      createdAt: new Date().toISOString(),
+    });
+    if (isCloudBackedStore && created.length > 0) {
+      upsertCloudStoreProductsBatch(storeId, created).then((res) => {
+        if (res.ok) {
+          setLastSyncError('');
+          setCloudSyncStatus('connected');
+          notifyPeers('products');
+        } else {
+          setLastSyncError(res.reason || 'นำเข้าสินค้าขึ้นคลาวด์ไม่สำเร็จ');
+          setCloudSyncStatus('attention');
+        }
+      });
+    }
     return { batchId, count: created.length };
   };
 
   const undoLastImport = () => {
     if (!lastImportBatch) return false;
+    const idsToRemove = Array.isArray(lastImportBatch.ids) ? lastImportBatch.ids : [];
     setProducts((prev) => prev.filter((p) => p.importBatchId !== lastImportBatch.batchId));
     setLastImportBatch(null);
+    if (isCloudBackedStore && idsToRemove.length > 0) {
+      Promise.all(idsToRemove.map((id) => deleteCloudStoreProduct(storeId, id)))
+        .then(() => notifyPeers('products'))
+        .catch(() => {});
+    }
     return true;
   };
 
   const updateProduct = (productId, updates) => {
     if (!hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT)) return false;
-    let updatedItem = null;
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        updatedItem = {
-          ...p,
-          ...updates,
-          barcode: updates.barcode !== undefined ? String(updates.barcode).trim() : p.barcode,
-          baseUnit: updates.baseUnit || updates.unit || p.baseUnit || p.unit,
-        };
-        return updatedItem;
-      })
-    );
-    if (updatedItem && activeStore?.cloudBacked) {
-      upsertCloudStoreProduct(storeId, updatedItem).catch(() => {});
-    }
+    const existing = productsRef.current.find((p) => p.id === productId);
+    if (!existing) return false;
+    const updatedItem = {
+      ...existing,
+      ...updates,
+      barcode: updates.barcode !== undefined ? String(updates.barcode).trim() : existing.barcode,
+      baseUnit: updates.baseUnit || updates.unit || existing.baseUnit || existing.unit,
+    };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updatedItem : p)));
+    persistProductToCloud(updatedItem);
     return true;
   };
 
   const toggleProductActive = (productId) => {
-    let nextActive = false;
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id === productId) {
-          nextActive = p.active === false;
-          return { ...p, active: nextActive };
-        }
-        return p;
-      })
-    );
+    const existing = productsRef.current.find((p) => p.id === productId);
+    if (!existing) return false;
+    const nextActive = existing.active === false;
+    const updatedItem = { ...existing, active: nextActive };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updatedItem : p)));
+    persistProductToCloud(updatedItem);
     return nextActive;
   };
 
   const updateProductPrice = (productId, newSellPrice, newCostPrice = null) => {
     const parsedSell = Number(newSellPrice);
     if (!Number.isFinite(parsedSell) || parsedSell <= 0) return false;
-    let updatedItem = null;
-    setProducts((prev) =>
-      prev.map((p) => {
-        if (p.id !== productId) return p;
-        updatedItem = {
-          ...p,
-          sellPrice: parsedSell,
-          ...(newCostPrice !== null && newCostPrice !== '' && Number.isFinite(Number(newCostPrice))
-            ? { costPrice: Number(newCostPrice) }
-            : {}),
-        };
-        return updatedItem;
-      })
-    );
-    if (updatedItem && activeStore?.cloudBacked) {
-      upsertCloudStoreProduct(storeId, updatedItem).catch(() => {});
-    }
+    const existing = productsRef.current.find((p) => p.id === productId);
+    if (!existing) return false;
+    const updatedItem = {
+      ...existing,
+      sellPrice: parsedSell,
+      ...(newCostPrice !== null && newCostPrice !== '' && Number.isFinite(Number(newCostPrice))
+        ? { costPrice: Number(newCostPrice) }
+        : {}),
+    };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updatedItem : p)));
+    persistProductToCloud(updatedItem);
     return true;
   };
 
@@ -1007,6 +1209,7 @@ function StoreProviderInner({ children, auth }) {
     if (!hasPermission(userRole, PERMISSIONS.PRODUCT_DELETE) || !productId) return false;
     setProducts((prev) => prev.filter((p) => p.id !== productId));
     setCart((prev) => prev.filter((item) => item.productId !== productId));
+    await removeProductFromCloud(productId);
     return true;
   };
 
@@ -1016,7 +1219,7 @@ function StoreProviderInner({ children, auth }) {
     const amountSatang = bahtToSatang(amount);
     if (amountSatang <= 0 || !String(description || '').trim()) return null;
     const record = {
-      id: 'exp_' + Date.now(),
+      id: createUuid(),
       category: category || 'other',
       description: String(description).trim(),
       amountSatang,
@@ -1026,12 +1229,38 @@ function StoreProviderInner({ children, auth }) {
       createdAt: new Date().toISOString(),
     };
     setExpenses((prev) => [record, ...prev]);
+    if (isCloudBackedStore) {
+      upsertCloudExpense(storeId, record).then((res) => {
+        if (res.ok) notifyPeers('expenses');
+        else {
+          queueOfflineOperation({
+            storeId,
+            idempotencyKey: generateIdempotencyKey('exp_upsert'),
+            type: 'expense_upsert',
+            payload: record,
+          });
+        }
+      });
+    }
     return record;
   };
 
   const deleteExpense = (expenseId) => {
     if (!hasPermission(userRole, PERMISSIONS.EXPENSES_MANAGE)) return false;
     setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+    if (isCloudBackedStore && isValidUuid(expenseId)) {
+      deleteCloudExpense(storeId, expenseId).then((res) => {
+        if (res.ok) notifyPeers('expenses');
+        else {
+          queueOfflineOperation({
+            storeId,
+            idempotencyKey: generateIdempotencyKey('exp_del'),
+            type: 'expense_delete',
+            payload: { expenseId },
+          });
+        }
+      });
+    }
     return true;
   };
 
@@ -1288,7 +1517,18 @@ function StoreProviderInner({ children, auth }) {
     if (!backupObj || backupObj.schemaVersion !== 'paruay_backup_v2' || !Array.isArray(backupObj.products)) {
       return { success: false, error: 'ไฟล์สำรองข้อมูลไม่ถูกต้องหรือไม่รองรับ' };
     }
-    setProducts(backupObj.products);
+    const normalizedProds = backupObj.products.map((p) => ({
+      ...p,
+      id: isValidUuid(p.id) ? p.id : createUuid(),
+    }));
+    setProducts(normalizedProds);
+    if (isCloudBackedStore && normalizedProds.length > 0) {
+      upsertCloudStoreProductsBatch(storeId, normalizedProds)
+        .then((r) => {
+          if (r.ok) notifyPeers('products');
+        })
+        .catch(() => {});
+    }
     if (Array.isArray(backupObj.suppliers)) setSuppliers(backupObj.suppliers);
     if (Array.isArray(backupObj.salesHistory)) setSalesHistory(backupObj.salesHistory);
     if (Array.isArray(backupObj.stockMovements)) setStockMovements(backupObj.stockMovements);
@@ -1327,6 +1567,7 @@ function StoreProviderInner({ children, auth }) {
         isOnline,
         isCloudConnected,
         cloudSyncStatus,
+        lastSyncError,
         pendingSyncCount,
         triggerSyncNow,
         connectSupabase,
@@ -1390,6 +1631,11 @@ export function useStore() {
 
 // Helper for public Online Storefront (/shop/:slug) to read ONLY published items safely
 export async function loadPublicStoreCatalog(storeId) {
+  if (isValidUuid(storeId)) {
+    const cloudCatalog = await fetchPublicCloudCatalog(storeId);
+    if (cloudCatalog.length > 0) return cloudCatalog;
+  }
+
   const bundle = await idbGet(`tenant_bundle_${storeId}`);
   const rawProducts = Array.isArray(bundle?.products)
     ? bundle.products

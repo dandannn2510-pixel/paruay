@@ -95,10 +95,12 @@ export function PosView({ onOpenMenu }) {
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(null);
   const [voidNotice, setVoidNotice] = useState('');
 
-  // Remote Handheld Scanner
+  // Remote Handheld Scanner (stays alive after closing QR modal; never torn down on scan/cart updates!)
   const [pairCode, setPairCode] = useState(getOrCreatePairCode);
   const [isRemotePairModalOpen, setIsRemotePairModalOpen] = useState(false);
-  const [remoteClientStatus, setRemoteClientStatus] = useState({ connected: false });
+  const [isRemoteHostEnabled, setIsRemoteHostEnabled] = useState(false);
+  const [remoteChannelState, setRemoteChannelState] = useState('idle'); // 'idle' | 'connecting' | 'ready' | 'error' | 'unavailable'
+  const [remoteClientStatus, setRemoteClientStatus] = useState({ connected: false, count: 0, deviceName: '' });
   const [recentRemoteScans, setRecentRemoteScans] = useState([]);
   const hostServiceRef = useRef(null);
 
@@ -172,32 +174,66 @@ export function PosView({ onOpenMenu }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cart.length, parkBill]);
 
-  // Remote Scanner Host Bridge — opt-in only when user opens Remote Scanner Pair Modal or is actively paired
+  // Keep latest POS state in a ref so the Remote Scanner Host channel NEVER tears down on scan or cart changes!
+  const latestRemotePosRef = useRef({ products, cartTotalUnits, handleBarcodeScanned });
+  latestRemotePosRef.current = { products, cartTotalUnits, handleBarcodeScanned };
+
+  // Remote Scanner Host Bridge — stays active while enabled (even after closing QR modal)
   useEffect(() => {
-    if (!isRemotePairModalOpen && !remoteClientStatus.connected) {
+    if (!isRemoteHostEnabled) {
+      setRemoteChannelState('idle');
+      setRemoteClientStatus({ connected: false, count: 0, deviceName: '' });
       return undefined;
     }
+
     const host = createScannerHost({
       pairCode,
+      hostName: settings.shopName ? `จอขาย ${settings.shopName}` : 'หน้าจอขาย (POS)',
+      onChannelStateChange: (st) => setRemoteChannelState(st),
       onClientStatusChange: (status) => setRemoteClientStatus(status),
       onBarcodeReceived: (scannedCode) => {
         const clean = String(scannedCode).trim();
-        const matched = products.find((p) => p.active !== false && String(p.barcode).trim() === clean);
-        handleBarcodeScanned(clean);
-        const timeStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+        const { products: liveProducts, cartTotalUnits: liveUnits, handleBarcodeScanned: liveScan } =
+          latestRemotePosRef.current;
+
+        let matched = null;
+        let matchedUnitPrice = 0;
+        for (const p of liveProducts) {
+          if (p.active === false) continue;
+          if (
+            String(p.barcode || '').trim() === clean ||
+            (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').trim() === clean))
+          ) {
+            matched = p;
+            matchedUnitPrice = Number(p.sellPrice) || 0;
+            break;
+          }
+          if (Array.isArray(p.units)) {
+            const u = p.units.find((unitItem) => String(unitItem.barcode || '').trim() === clean);
+            if (u) {
+              matched = p;
+              matchedUnitPrice = Number(u.sellPrice) || Number(p.sellPrice) || 0;
+              break;
+            }
+          }
+        }
+
+        liveScan(clean);
+        const timeStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setRecentRemoteScans((prev) => [
           {
             barcode: clean,
-            productName: matched?.name || 'สินค้าใหม่',
-            price: matched?.sellPrice || 0,
+            productName: matched?.name || 'ยังไม่พบในร้าน (เปิดหน้าเพิ่มด่วนแล้ว)',
+            price: matchedUnitPrice,
             time: timeStr,
           },
           ...prev.slice(0, 19),
         ]);
         return {
-          productName: matched?.name || 'รับรหัสแล้ว',
-          price: matched?.sellPrice || 0,
-          cartCount: cartTotalUnits + 1,
+          found: Boolean(matched),
+          productName: matched?.name || 'ยังไม่พบในร้าน — ดูที่จอขาย',
+          price: matchedUnitPrice,
+          cartCount: liveUnits + 1,
         };
       },
     });
@@ -208,7 +244,7 @@ export function PosView({ onOpenMenu }) {
         hostServiceRef.current = null;
       }
     };
-  }, [isRemotePairModalOpen, remoteClientStatus.connected, pairCode, products, cartTotalUnits, handleBarcodeScanned]);
+  }, [isRemoteHostEnabled, pairCode, settings.shopName]);
 
   useHardwareScanner((code) => handleBarcodeScanned(code));
 
@@ -424,9 +460,20 @@ export function PosView({ onOpenMenu }) {
                     <Sparkles size={15} />
                     <span>ถ่าย 2 รูปเพิ่มสินค้า (AI)</span>
                   </button>
-                  <button type="button" className="pos-tools-item" onClick={() => setIsRemotePairModalOpen(true)}>
+                  <button
+                    type="button"
+                    className="pos-tools-item"
+                    onClick={() => {
+                      setIsRemoteHostEnabled(true);
+                      setIsRemotePairModalOpen(true);
+                    }}
+                  >
                     <Smartphone size={15} />
-                    <span>{remoteClientStatus.connected ? 'มือถือสแกน: เชื่อมแล้ว' : 'ต่อมือถือเป็นปืนสแกนไร้สาย'}</span>
+                    <span>
+                      {remoteClientStatus.connected
+                        ? `มือถือสแกน: เชื่อมแล้ว (${pairCode})`
+                        : 'ต่อมือถือเป็นปืนสแกนไร้สาย'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -443,6 +490,27 @@ export function PosView({ onOpenMenu }) {
               )}
             </div>
           </div>
+
+          {isRemoteHostEnabled && (
+            <button
+              type="button"
+              className="badge-btn"
+              style={{
+                background: remoteClientStatus.connected ? '#ECFDF5' : '#FFFBEB',
+                color: remoteClientStatus.connected ? '#047857' : '#B45309',
+                border: `1px solid ${remoteClientStatus.connected ? '#A7F3D0' : '#FDE68A'}`,
+              }}
+              onClick={() => setIsRemotePairModalOpen(true)}
+              title="ดูสถานะและ QR เชื่อมต่อปืนสแกนมือถือ"
+            >
+              <Smartphone size={14} />
+              <span>
+                {remoteClientStatus.connected
+                  ? `ปืนมือถือพร้อม (${pairCode})`
+                  : `รอปืนมือถือ (${pairCode})`}
+              </span>
+            </button>
+          )}
 
           {parkedBills.length > 0 && (
             <button type="button" className="badge-btn badge-parked" onClick={() => setIsParkedModalOpen(true)}>
@@ -788,7 +856,12 @@ export function PosView({ onOpenMenu }) {
         isOpen={isRemotePairModalOpen}
         onClose={() => setIsRemotePairModalOpen(false)}
         pairCode={pairCode}
+        channelState={remoteChannelState}
         onGenerateNewCode={() => setPairCode(generateNewPairCode())}
+        onDisconnectHost={() => {
+          setIsRemoteHostEnabled(false);
+          setIsRemotePairModalOpen(false);
+        }}
         clientStatus={remoteClientStatus}
         recentRemoteScans={recentRemoteScans}
       />

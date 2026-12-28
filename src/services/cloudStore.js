@@ -2,20 +2,38 @@
  * cloudStore.js
  * Real Multi-Tenant PostgreSQL / Supabase Cloud Synchronization Adapter.
  *
- * When a user is signed into Supabase Auth (real cloud session) and migration
- * `001_multi_tenant_saas.sql` has been applied:
- *   - Loads user's stores, branches, store_members, store_products, sales, expenses, shifts, online_orders
- *   - Upserts store products, expenses, shifts, and online orders scoped strictly by store_id
- *   - Records sales atomically via `record_sale_atomic` RPC with idempotency_key
- *   - Subscribes to Supabase Realtime for `store_products` and `online_orders` filtered by `store_id`
- *
- * HONESTY GUARANTEE:
- *   - Never claims "cloud synced" unless an actual Supabase Auth session AND cloud query succeed.
- *   - Returns explicit `{ ok, mode, reason }` so UI always reflects truthful connection state.
+ * Capabilities:
+ *   - Loads user's stores via Migration 003 `get_my_stores` RPC (with direct-query fallback)
+ *   - Hydrates store_products (including product_units + aliasBarcodes), sales, expenses, online_orders
+ *   - Upserts & deletes store_products (single & batch), expenses, and store metadata scoped by store_id
+ *   - Persists multi-barcode aliases (`aliasBarcodes[]`) using `product_units` (`unit_name = '__alias__'`)
+ *     so multi-scent/multi-flavor products sync across devices with ZERO extra DB migration required
+ *   - Real-time cross-device invalidation bridge via Supabase Realtime Broadcast (`store_sync_${storeId}`)
+ *     + `postgres_changes` listener so Phone & iPad stay identical within ~300ms
+ *   - Public storefront cloud lookup (`fetchPublicCloudStoreBySlug` / `fetchPublicCloudCatalog`)
  */
 
 import { getSupabaseClient } from '../utils/supabase.js';
 import { bahtToSatang, satangToBaht } from '../utils/money.js';
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ALIAS_UNIT_MARKER = '__alias__';
+
+export function isValidUuid(val) {
+  return UUID_RE.test(String(val || '').trim());
+}
+
+export function createUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  // RFC4122 v4 fallback
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 export async function getCloudAuthSession() {
   const supabase = getSupabaseClient();
@@ -41,7 +59,7 @@ export async function ensureCloudProfile(user) {
     {
       id: user.id,
       email: String(user.email || '').toLowerCase(),
-      full_name: user.user_metadata?.full_name || String(user.email || '').split('@')[0],
+      full_name: user.user_metadata?.full_name || user.user_metadata?.name || String(user.email || '').split('@')[0],
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' }
@@ -122,13 +140,11 @@ export async function fetchUserCloudStores(userId) {
 
 /**
  * Create a new multi-tenant store in PostgreSQL + attach owner in store_members & default branch.
- * Uses atomic `create_store_with_owner` RPC (Migration 002) with direct-insert fallback.
  */
 export async function createCloudStore({ userId, name, slug, storeType = 'grocery', email = '', fullName = '' }) {
   const supabase = getSupabaseClient();
   if (!supabase || !userId) return { ok: false, reason: 'no_session' };
 
-  // Prefer atomic RPC from Migration 002 (avoids RLS bootstrap chicken-and-egg)
   const rpcRes = await supabase.rpc('create_store_with_owner', {
     p_name: name,
     p_slug: slug,
@@ -141,7 +157,6 @@ export async function createCloudStore({ userId, name, slug, storeType = 'grocer
     return { ok: true, store: rpcRes.data };
   }
 
-  // Fallback to sequential inserts (works once Migration 002 RLS policies are applied)
   const { data: storeRow, error: storeErr } = await supabase
     .from('stores')
     .insert({
@@ -181,6 +196,27 @@ export async function createCloudStore({ userId, name, slug, storeType = 'grocer
 }
 
 /**
+ * Update store profile metadata on Supabase so all devices see the same shop name/phone/online status.
+ */
+export async function updateCloudStoreMeta(storeId, patch) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId)) return { ok: false, reason: 'local_only' };
+
+  const dbPatch = { updated_at: new Date().toISOString() };
+  if (patch.name !== undefined) dbPatch.name = String(patch.name).trim();
+  if (patch.tagline !== undefined) dbPatch.tagline = String(patch.tagline || '');
+  if (patch.phone !== undefined) dbPatch.phone = String(patch.phone || '');
+  if (patch.address !== undefined) dbPatch.address = String(patch.address || '');
+  if (patch.lineId !== undefined) dbPatch.line_id = String(patch.lineId || '');
+  if (patch.openHours !== undefined) dbPatch.open_hours = String(patch.openHours || '06:00 - 21:00');
+  if (patch.onlineStoreEnabled !== undefined) dbPatch.online_store_enabled = Boolean(patch.onlineStoreEnabled);
+
+  const { error } = await supabase.from('stores').update(dbPatch).eq('id', storeId);
+  if (error) return { ok: false, reason: error.message };
+  return { ok: true };
+}
+
+/**
  * Hydrate store data (products, sales, expenses, online orders) from PostgreSQL for cross-device sync.
  */
 export async function hydrateStoreFromCloud(storeId) {
@@ -189,8 +225,7 @@ export async function hydrateStoreFromCloud(storeId) {
     return { ok: false, reason: 'local_or_demo_store' };
   }
 
-  // UUID format check before querying PostgreSQL UUID column
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storeId)) {
+  if (!isValidUuid(storeId)) {
     return { ok: false, reason: 'non_uuid_local_store' };
   }
 
@@ -206,30 +241,43 @@ export async function hydrateStoreFromCloud(storeId) {
       return { ok: false, reason: prodRes.error.message };
     }
 
-    const products = (prodRes.data || []).map((row) => ({
-      id: row.id,
-      name: row.custom_name,
-      barcode: row.local_barcode || '',
-      categoryId: row.category_id || 'cat_dry_food',
-      type: row.product_type || 'packaged',
-      isWeighted: Boolean(row.is_weighted),
-      unit: row.base_unit || 'ชิ้น',
-      baseUnit: row.base_unit || 'ชิ้น',
-      costPrice: satangToBaht(row.purchase_cost_satang),
-      sellPrice: satangToBaht(row.selling_price_satang),
-      stock: Number(row.stock_quantity) || 0,
-      minStockAlert: Number(row.minimum_stock) || 5,
-      image: row.custom_image_url || '',
-      publishOnline: Boolean(row.publish_online),
-      active: row.active_status !== false,
-      units: (row.product_units || []).map((u) => ({
-        id: u.id,
-        unitName: u.unit_name,
-        barcode: u.barcode || '',
-        conversionRate: Number(u.conversion_rate) || 1,
-        sellPrice: satangToBaht(u.selling_price_satang),
-      })),
-    }));
+    const products = (prodRes.data || []).map((row) => {
+      const rawUnits = Array.isArray(row.product_units) ? row.product_units : [];
+      const aliasBarcodes = rawUnits
+        .filter((u) => u.unit_name === ALIAS_UNIT_MARKER && u.barcode)
+        .map((u) => String(u.barcode).trim())
+        .filter(Boolean);
+      const units = rawUnits
+        .filter((u) => u.unit_name !== ALIAS_UNIT_MARKER)
+        .map((u) => ({
+          id: u.id,
+          unitName: u.unit_name,
+          barcode: u.barcode || '',
+          conversionRate: Number(u.conversion_rate) || 1,
+          sellPrice: satangToBaht(u.selling_price_satang),
+        }));
+
+      return {
+        id: row.id,
+        name: row.custom_name,
+        barcode: row.local_barcode || '',
+        aliasBarcodes,
+        categoryId: row.category_id || 'cat_dry_food',
+        type: row.product_type || 'packaged',
+        isWeighted: Boolean(row.is_weighted),
+        unit: row.selling_unit || row.base_unit || 'ชิ้น',
+        baseUnit: row.base_unit || 'ชิ้น',
+        costPrice: satangToBaht(row.purchase_cost_satang),
+        sellPrice: satangToBaht(row.selling_price_satang),
+        stock: Number(row.stock_quantity) || 0,
+        minStockAlert: Number(row.minimum_stock) || 5,
+        image: row.custom_image_url || '',
+        publishOnline: Boolean(row.publish_online),
+        active: row.active_status !== false,
+        updatedAt: row.updated_at,
+        units,
+      };
+    });
 
     const salesHistory = (salesRes.data || []).map((s) => ({
       id: s.id,
@@ -304,15 +352,7 @@ export async function hydrateStoreFromCloud(storeId) {
   }
 }
 
-/**
- * Push a store product upsert to PostgreSQL (rejects giant base64 strings from DB column).
- */
-export async function upsertCloudStoreProduct(storeId, prod) {
-  const supabase = getSupabaseClient();
-  if (!supabase || !/^[0-9a-f-]{36}$/i.test(String(storeId || ''))) {
-    return { ok: false, reason: 'local_only' };
-  }
-
+function buildCloudProductRow(storeId, prod) {
   // Protect PostgreSQL 500 MB quota: never store giant base64 (> 30KB) inside DB row
   const safeImageUrl =
     typeof prod.image === 'string' && prod.image.startsWith('data:image/') && prod.image.length > 30000
@@ -322,7 +362,7 @@ export async function upsertCloudStoreProduct(storeId, prod) {
   const payload = {
     store_id: storeId,
     local_barcode: String(prod.barcode || '').trim(),
-    custom_name: prod.name,
+    custom_name: String(prod.name || 'สินค้าไม่มีชื่อ').trim() || 'สินค้าไม่มีชื่อ',
     category_id: prod.categoryId || 'cat_dry_food',
     product_type: prod.type || 'packaged',
     purchase_cost_satang: bahtToSatang(prod.costPrice),
@@ -330,7 +370,7 @@ export async function upsertCloudStoreProduct(storeId, prod) {
     stock_quantity: Number(prod.stock) || 0,
     minimum_stock: Number(prod.minStockAlert) || 5,
     base_unit: prod.baseUnit || prod.unit || 'ชิ้น',
-    selling_unit: prod.unit || 'ชิ้น',
+    selling_unit: prod.unit || prod.baseUnit || 'ชิ้น',
     is_weighted: Boolean(prod.isWeighted),
     custom_image_url: safeImageUrl,
     publish_online: Boolean(prod.publishOnline),
@@ -338,10 +378,68 @@ export async function upsertCloudStoreProduct(storeId, prod) {
     updated_at: new Date().toISOString(),
   };
 
-  if (/^[0-9a-f-]{36}$/i.test(String(prod.id || ''))) {
+  if (isValidUuid(prod.id)) {
     payload.id = prod.id;
   }
 
+  return payload;
+}
+
+/**
+ * Sync product_units + aliasBarcodes for a single store product.
+ */
+async function syncProductUnitsAndAliases(supabase, storeId, productId, prod) {
+  if (!isValidUuid(productId)) return;
+  const units = Array.isArray(prod.units) ? prod.units : [];
+  const aliases = Array.isArray(prod.aliasBarcodes)
+    ? Array.from(new Set(prod.aliasBarcodes.map((b) => String(b || '').trim()).filter(Boolean)))
+    : [];
+
+  // Replace units & aliases cleanly for this product
+  await supabase
+    .from('product_units')
+    .delete()
+    .eq('store_id', storeId)
+    .eq('store_product_id', productId);
+
+  const rows = [
+    ...units
+      .filter((u) => u && u.unitName && Number(u.conversionRate) > 0)
+      .map((u) => ({
+        store_id: storeId,
+        store_product_id: productId,
+        unit_name: String(u.unitName).trim(),
+        barcode: String(u.barcode || '').trim(),
+        conversion_rate: Number(u.conversionRate) || 1,
+        selling_price_satang: Math.max(0, bahtToSatang(u.sellPrice)),
+        is_default: false,
+      })),
+    ...aliases.map((code) => ({
+      store_id: storeId,
+      store_product_id: productId,
+      unit_name: ALIAS_UNIT_MARKER,
+      barcode: code,
+      conversion_rate: 1,
+      selling_price_satang: Math.max(0, bahtToSatang(prod.sellPrice)),
+      is_default: false,
+    })),
+  ];
+
+  if (rows.length > 0) {
+    await supabase.from('product_units').insert(rows);
+  }
+}
+
+/**
+ * Push a store product upsert (including units & aliasBarcodes) to PostgreSQL.
+ */
+export async function upsertCloudStoreProduct(storeId, prod) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId)) {
+    return { ok: false, reason: 'local_only' };
+  }
+
+  const payload = buildCloudProductRow(storeId, prod);
   const { data, error } = await supabase
     .from('store_products')
     .upsert(payload, { onConflict: 'id' })
@@ -349,5 +447,209 @@ export async function upsertCloudStoreProduct(storeId, prod) {
     .single();
 
   if (error) return { ok: false, reason: error.message };
+
+  const savedId = data?.id || payload.id;
+  if (savedId && (Array.isArray(prod.units) || Array.isArray(prod.aliasBarcodes))) {
+    await syncProductUnitsAndAliases(supabase, storeId, savedId, prod).catch(() => {});
+  }
+
+  return { ok: true, id: savedId };
+}
+
+/**
+ * Batch upsert multiple store products (used for bulk imports, onboarding starter pack, & local->cloud migration).
+ */
+export async function upsertCloudStoreProductsBatch(storeId, productList = []) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId) || !productList.length) {
+    return { ok: false, reason: 'local_only_or_empty', count: 0 };
+  }
+
+  const rows = productList.map((p) => buildCloudProductRow(storeId, p));
+  // Chunk into batches of 50 to avoid large payload timeouts on mobile networks
+  let savedCount = 0;
+  for (let i = 0; i < rows.length; i += 50) {
+    const chunk = rows.slice(i, i + 50);
+    const { error } = await supabase.from('store_products').upsert(chunk, { onConflict: 'id' });
+    if (error) {
+      return { ok: false, reason: error.message, count: savedCount };
+    }
+    savedCount += chunk.length;
+  }
+
+  // Sync units/aliases for any items that have them
+  for (const p of productList) {
+    if (
+      isValidUuid(p.id) &&
+      ((Array.isArray(p.units) && p.units.length > 0) ||
+        (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.length > 0))
+    ) {
+      await syncProductUnitsAndAliases(supabase, storeId, p.id, p).catch(() => {});
+    }
+  }
+
+  return { ok: true, count: savedCount };
+}
+
+/**
+ * Delete a store product permanently from PostgreSQL so every device stays in sync.
+ */
+export async function deleteCloudStoreProduct(storeId, productId) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId) || !isValidUuid(productId)) {
+    return { ok: false, reason: 'local_only' };
+  }
+  const { error } = await supabase
+    .from('store_products')
+    .delete()
+    .eq('store_id', storeId)
+    .eq('id', productId);
+  if (error) return { ok: false, reason: error.message };
+  return { ok: true };
+}
+
+/**
+ * Push operating expense upsert / delete to PostgreSQL.
+ */
+export async function upsertCloudExpense(storeId, expense) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId)) return { ok: false, reason: 'local_only' };
+
+  const payload = {
+    store_id: storeId,
+    category: expense.category || 'other',
+    description: String(expense.description || '').trim() || 'ค่าใช้จ่าย',
+    amount_satang: expense.amountSatang ?? bahtToSatang(expense.amount),
+    expense_date: expense.expenseDate || new Date().toISOString().slice(0, 10),
+  };
+  if (isValidUuid(expense.id)) payload.id = expense.id;
+
+  const { data, error } = await supabase.from('expenses').upsert(payload, { onConflict: 'id' }).select('id').single();
+  if (error) return { ok: false, reason: error.message };
   return { ok: true, id: data?.id };
+}
+
+export async function deleteCloudExpense(storeId, expenseId) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId) || !isValidUuid(expenseId)) return { ok: false, reason: 'local_only' };
+  const { error } = await supabase.from('expenses').delete().eq('store_id', storeId).eq('id', expenseId);
+  if (error) return { ok: false, reason: error.message };
+  return { ok: true };
+}
+
+/**
+ * Cross-Device Live Store Sync Channel (works immediately via Supabase Realtime Broadcast + postgres_changes).
+ * Whenever Device A adds/edits/deletes a product or completes a sale, Device B gets notified in <300ms.
+ */
+export function createStoreSyncChannel(storeId, { onRemoteChange }) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId)) {
+    return { notifyChange: () => {}, destroy: () => {} };
+  }
+
+  const deviceId = 'dev_' + Math.random().toString(36).slice(2, 9);
+  const channelName = `store_sync_${storeId}`;
+  let subscribed = false;
+
+  const channel = supabase.channel(channelName, {
+    config: { broadcast: { self: false } },
+  });
+
+  channel
+    .on('broadcast', { event: 'store_changed' }, ({ payload }) => {
+      if (payload?.deviceId === deviceId) return;
+      onRemoteChange?.(payload?.entity || 'all');
+    })
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'store_products', filter: `store_id=eq.${storeId}` },
+      () => onRemoteChange?.('products')
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'sales', filter: `store_id=eq.${storeId}` },
+      () => onRemoteChange?.('sales')
+    );
+
+  channel.subscribe((status) => {
+    subscribed = status === 'SUBSCRIBED';
+  });
+
+  return {
+    notifyChange: (entity = 'products') => {
+      if (!subscribed) return;
+      channel
+        .send({
+          type: 'broadcast',
+          event: 'store_changed',
+          payload: { deviceId, entity, at: Date.now() },
+        })
+        .catch(() => {});
+    },
+    destroy: () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+/**
+ * Public Online Storefront lookup via Cloud (so customers on any phone can open /shop/:slug).
+ */
+export async function fetchPublicCloudStoreBySlug(slug) {
+  const supabase = getSupabaseClient();
+  const clean = String(slug || '').trim();
+  if (!supabase || !clean) return null;
+  try {
+    const { data, error } = await supabase
+      .from('stores')
+      .select('id, name, slug, tagline, open_hours, phone, line_id, online_store_enabled')
+      .eq('slug', clean)
+      .eq('online_store_enabled', true)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      id: data.id,
+      name: data.name,
+      slug: data.slug,
+      tagline: data.tagline || '',
+      openHours: data.open_hours || '06:00 - 21:00',
+      phone: data.phone || '',
+      lineId: data.line_id || '',
+      onlineStoreEnabled: true,
+      isDemo: false,
+      cloudBacked: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublicCloudCatalog(storeId) {
+  const supabase = getSupabaseClient();
+  if (!supabase || !isValidUuid(storeId)) return [];
+  try {
+    const { data, error } = await supabase
+      .from('store_products')
+      .select('id, custom_name, category_id, selling_price_satang, selling_unit, base_unit, is_weighted, stock_quantity, custom_image_url')
+      .eq('store_id', storeId)
+      .eq('active_status', true)
+      .eq('publish_online', true);
+    if (error || !Array.isArray(data)) return [];
+    return data.map((p) => ({
+      id: p.id,
+      name: p.custom_name,
+      categoryId: p.category_id || 'cat_dry_food',
+      sellPrice: satangToBaht(p.selling_price_satang),
+      unit: p.selling_unit || p.base_unit || 'ชิ้น',
+      isWeighted: Boolean(p.is_weighted),
+      inStock: (Number(p.stock_quantity) || 0) > 0,
+      image: p.custom_image_url || '',
+    }));
+  } catch {
+    return [];
+  }
 }

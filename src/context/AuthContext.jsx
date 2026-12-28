@@ -22,7 +22,11 @@ import {
   ensureCloudProfile,
   fetchUserCloudStores,
   createCloudStore,
+  updateCloudStoreMeta,
+  upsertCloudStoreProductsBatch,
+  createUuid,
 } from '../services/cloudStore';
+import { INITIAL_PRODUCTS } from '../data/initialData';
 
 const AuthContext = createContext(null);
 
@@ -608,6 +612,15 @@ export function AuthProvider({ children }) {
       if (cloudRes.ok && cloudRes.store?.id) {
         newStoreId = cloudRes.store.id;
         cloudBacked = true;
+        // If owner explicitly chose starter_pack on a new cloud store, seed real UUID rows into Supabase once
+        // so EVERY device immediately sees the exact same catalog!
+        if (setupMethod === 'starter_pack' && !importLegacy) {
+          const seededStarter = INITIAL_PRODUCTS.map((p) => ({
+            ...p,
+            id: createUuid(),
+          }));
+          await upsertCloudStoreProductsBatch(newStoreId, seededStarter).catch(() => {});
+        }
       } else {
         return {
           success: false,
@@ -669,10 +682,14 @@ export function AuthProvider({ children }) {
 
   const updateStoreMeta = (storeId, patch) => {
     if (!storeId || storeId === 'store_demo') return false;
-    if (!userStores.some((s) => s.id === storeId)) return false;
+    const target = userStores.find((s) => s.id === storeId);
+    if (!target) return false;
     setStores((prev) =>
       prev.map((s) => (s.id === storeId ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s))
     );
+    if (target.cloudBacked) {
+      updateCloudStoreMeta(storeId, patch).catch(() => {});
+    }
     return true;
   };
 

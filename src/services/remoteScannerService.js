@@ -1,52 +1,86 @@
 /**
  * remoteScannerService.js
- * Real-time peer-to-peer bridge connecting a smartphone (Handheld Scanner Gun)
- * to an iPad / POS terminal (Host Screen) using Supabase Realtime Broadcast.
+ * Bulletproof real-time bridge connecting a smartphone (Handheld Scanner Gun)
+ * to an iPad / PC POS terminal (Host Screen) using Supabase Realtime Broadcast.
  *
- * Latency: ~30-60ms over standard 4G/5G/WiFi.
- * Works across completely different networks without needing local network permissions.
+ * Guarantees:
+ *   - Works across 4G/5G/WiFi without needing the same local network
+ *   - Bidirectional handshake (`client_join` <-> `host_presence`) so whichever device
+ *     opens first pairs reliably within 1-2 seconds
+ *   - Honest connection states: never fakes "connected" on phone before Host responds
+ *   - `scanId` deduplication prevents duplicate cart additions on retry
  */
 
 import { getSupabaseClient } from '../utils/supabase';
 
 const PAIR_CODE_STORAGE_KEY = 'paruay_pos_pair_code';
 
-/**
- * Generate or get stable 4-digit pairing PIN for this POS terminal
- */
 export function getOrCreatePairCode() {
-  let code = localStorage.getItem(PAIR_CODE_STORAGE_KEY);
-  if (!code || code.length !== 4) {
-    code = Math.floor(1000 + Math.random() * 9000).toString();
-    localStorage.setItem(PAIR_CODE_STORAGE_KEY, code);
+  try {
+    let code = localStorage.getItem(PAIR_CODE_STORAGE_KEY);
+    if (!code || !/^\d{4}$/.test(code)) {
+      code = Math.floor(1000 + Math.random() * 9000).toString();
+      localStorage.setItem(PAIR_CODE_STORAGE_KEY, code);
+    }
+    return code;
+  } catch {
+    return '4821';
   }
-  return code;
 }
 
 export function generateNewPairCode() {
   const code = Math.floor(1000 + Math.random() * 9000).toString();
-  localStorage.setItem(PAIR_CODE_STORAGE_KEY, code);
+  try {
+    localStorage.setItem(PAIR_CODE_STORAGE_KEY, code);
+  } catch {
+    // ignore
+  }
   return code;
 }
 
 /**
- * HOST (iPad / Cashier Terminal) Channel Controller
- * Listens for incoming barcode scans from the phone and sends back receipt confirmations.
+ * HOST (iPad / PC Cashier Terminal) Channel Controller
+ * Stays alive independently of React re-renders (caller passes stable ref-backed callbacks).
  */
 export function createScannerHost({
   pairCode,
+  hostName = 'หน้าจอขาย (POS)',
+  onChannelStateChange,
   onClientStatusChange,
   onBarcodeReceived,
 }) {
   const client = getSupabaseClient();
   if (!client) {
-    console.warn('[RemoteScanner Host] Supabase client not available');
+    onChannelStateChange?.('unavailable');
     return null;
   }
 
-  const channelName = `pos_scanner_room_${pairCode}`;
-  let isConnected = false;
-  let activeClients = new Map(); // clientId -> { name, lastSeen }
+  const cleanCode = String(pairCode || '').trim();
+  const channelName = `pos_scanner_room_${cleanCode}`;
+  let isSubscribed = false;
+  let destroyed = false;
+  const activeClients = new Map(); // clientId -> { name, lastSeen }
+  const seenScanIds = new Set();
+
+  const emitClients = () => {
+    const list = Array.from(activeClients.values());
+    onClientStatusChange?.({
+      connected: list.length > 0,
+      deviceName: list[0]?.name || '',
+      count: list.length,
+    });
+  };
+
+  const broadcastHostPresence = () => {
+    if (!isSubscribed || destroyed) return;
+    channel
+      .send({
+        type: 'broadcast',
+        event: 'host_presence',
+        payload: { hostName, pairCode: cleanCode, timestamp: Date.now() },
+      })
+      .catch(() => {});
+  };
 
   const channel = client.channel(channelName, {
     config: { broadcast: { self: false } },
@@ -54,101 +88,128 @@ export function createScannerHost({
 
   channel
     .on('broadcast', { event: 'client_join' }, ({ payload }) => {
-      console.log('[RemoteScanner Host] Client joined:', payload);
-      activeClients.set(payload.clientId || 'default', {
-        name: payload.deviceName || 'สมาร์ทโฟน',
+      if (destroyed) return;
+      const cid = payload?.clientId || 'phone';
+      activeClients.set(cid, {
+        name: payload?.deviceName || 'มือถือสแกนเนอร์',
         lastSeen: Date.now(),
       });
-      if (onClientStatusChange) {
-        onClientStatusChange({
-          connected: true,
-          deviceName: payload.deviceName || 'สมาร์ทโฟน',
-          count: activeClients.size,
-        });
-      }
-      // Send welcome / host presence pong
-      channel.send({
-        type: 'broadcast',
-        event: 'host_presence',
-        payload: { hostName: 'เครื่องแคชเชียร์ (iPad)', timestamp: Date.now() },
-      }).catch(() => {});
+      emitClients();
+      broadcastHostPresence();
     })
     .on('broadcast', { event: 'client_heartbeat' }, ({ payload }) => {
-      activeClients.set(payload.clientId || 'default', {
-        name: payload.deviceName || 'สมาร์ทโฟน',
+      if (destroyed) return;
+      const cid = payload?.clientId || 'phone';
+      activeClients.set(cid, {
+        name: payload?.deviceName || 'มือถือสแกนเนอร์',
         lastSeen: Date.now(),
       });
-      if (onClientStatusChange) {
-        onClientStatusChange({
-          connected: true,
-          deviceName: payload.deviceName || 'สมาร์ทโฟน',
-          count: activeClients.size,
-        });
-      }
+      emitClients();
+      broadcastHostPresence();
     })
     .on('broadcast', { event: 'scan_barcode' }, ({ payload }) => {
-      console.log('[RemoteScanner Host] Barcode received from phone:', payload);
-      if (payload && payload.barcode && onBarcodeReceived) {
-        const feedback = onBarcodeReceived(payload.barcode, payload);
-        // Reply with acknowledgment back to phone
-        channel.send({
+      if (destroyed || !payload?.barcode) return;
+      if (payload.scanId && seenScanIds.has(payload.scanId)) return;
+      if (payload.scanId) {
+        seenScanIds.add(payload.scanId);
+        if (seenScanIds.size > 200) {
+          const first = seenScanIds.values().next().value;
+          seenScanIds.delete(first);
+        }
+      }
+
+      // Ensure client shows connected even if scan arrived before heartbeat
+      const cid = payload.clientId || 'phone';
+      activeClients.set(cid, {
+        name: payload.deviceName || activeClients.get(cid)?.name || 'มือถือสแกนเนอร์',
+        lastSeen: Date.now(),
+      });
+      emitClients();
+
+      const feedback = onBarcodeReceived?.(payload.barcode, payload) || {};
+      channel
+        .send({
           type: 'broadcast',
           event: 'scan_ack',
           payload: {
             scanId: payload.scanId,
             barcode: payload.barcode,
             success: true,
-            productName: feedback?.productName || '',
-            price: feedback?.price || 0,
-            cartCount: feedback?.cartCount || 0,
+            found: feedback.found !== false,
+            productName: feedback.productName || '',
+            price: feedback.price || 0,
+            cartCount: feedback.cartCount || 0,
             timestamp: Date.now(),
           },
-        }).catch(() => {});
-      }
+        })
+        .catch(() => {});
     })
     .on('broadcast', { event: 'client_leave' }, ({ payload }) => {
-      activeClients.delete(payload?.clientId || 'default');
-      if (onClientStatusChange) {
-        onClientStatusChange({
-          connected: activeClients.size > 0,
-          deviceName: '',
-          count: activeClients.size,
-        });
-      }
+      if (destroyed) return;
+      activeClients.delete(payload?.clientId || 'phone');
+      emitClients();
     });
 
-  channel.subscribe((status) => {
-    if (status === 'SUBSCRIBED') {
-      isConnected = true;
-      console.log(`[RemoteScanner Host] Subscribed to room: ${channelName}`);
-    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-      isConnected = false;
-      if (onClientStatusChange) {
-        onClientStatusChange({ connected: false, count: 0 });
+  // Periodic presence ping + stale client cleanup
+  const presenceTimer = setInterval(() => {
+    if (destroyed) return;
+    const now = Date.now();
+    let changed = false;
+    for (const [cid, info] of activeClients.entries()) {
+      if (now - info.lastSeen > 26000) {
+        activeClients.delete(cid);
+        changed = true;
       }
+    }
+    if (changed) emitClients();
+    broadcastHostPresence();
+  }, 8000);
+
+  onChannelStateChange?.('connecting');
+  channel.subscribe((status) => {
+    if (destroyed) return;
+    if (status === 'SUBSCRIBED') {
+      isSubscribed = true;
+      onChannelStateChange?.('ready');
+      // Announce immediately so any already-waiting phone connects in <200ms
+      broadcastHostPresence();
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      isSubscribed = false;
+      onChannelStateChange?.('error');
+    } else if (status === 'CLOSED') {
+      isSubscribed = false;
+      onChannelStateChange?.('closed');
     }
   });
 
   return {
     sendAck: (ackPayload) => {
-      if (isConnected) {
-        channel.send({
-          type: 'broadcast',
-          event: 'scan_ack',
-          payload: ackPayload,
-        }).catch(() => {});
+      if (isSubscribed && !destroyed) {
+        channel
+          .send({
+            type: 'broadcast',
+            event: 'scan_ack',
+            payload: ackPayload,
+          })
+          .catch(() => {});
       }
     },
     destroy: () => {
+      destroyed = true;
+      clearInterval(presenceTimer);
       try {
-        channel.send({
-          type: 'broadcast',
-          event: 'host_closed',
-          payload: { timestamp: Date.now() },
-        }).catch(() => {});
+        if (isSubscribed) {
+          channel
+            .send({
+              type: 'broadcast',
+              event: 'host_closed',
+              payload: { timestamp: Date.now() },
+            })
+            .catch(() => {});
+        }
         client.removeChannel(channel);
-      } catch (err) {
-        console.warn('[RemoteScanner Host] Error closing channel:', err);
+      } catch {
+        // ignore
       }
     },
   };
@@ -156,107 +217,148 @@ export function createScannerHost({
 
 /**
  * CLIENT (Phone Scanner Gun) Channel Controller
- * Sends scanned barcodes to iPad and receives instant feedback
+ * Sends scanned barcodes to Host POS and confirms real two-way presence.
  */
 export function createScannerClient({
   pairCode,
   deviceName = 'มือถือของฉัน',
+  onChannelStateChange,
   onHostStatusChange,
   onScanAck,
 }) {
   const client = getSupabaseClient();
   if (!client) {
-    console.warn('[RemoteScanner Client] Supabase client not available');
+    onChannelStateChange?.('unavailable');
+    onHostStatusChange?.({ connected: false, hostName: '', reason: 'ยังไม่ได้ตั้งค่าระบบคลาวด์' });
     return null;
   }
 
+  const cleanCode = String(pairCode || '').trim();
   const clientId = 'phone_' + Math.random().toString(36).substring(2, 9);
-  const channelName = `pos_scanner_room_${pairCode}`;
-  let isConnected = false;
-  let heartbeatTimer = null;
+  const channelName = `pos_scanner_room_${cleanCode}`;
+  let isSubscribed = false;
+  let hostConfirmed = false;
+  let lastHostSeenAt = 0;
+  let destroyed = false;
 
   const channel = client.channel(channelName, {
     config: { broadcast: { self: false } },
   });
 
+  const announceJoin = () => {
+    if (!isSubscribed || destroyed) return;
+    channel
+      .send({
+        type: 'broadcast',
+        event: hostConfirmed ? 'client_heartbeat' : 'client_join',
+        payload: { clientId, deviceName, timestamp: Date.now() },
+      })
+      .catch(() => {});
+  };
+
   channel
     .on('broadcast', { event: 'host_presence' }, ({ payload }) => {
-      console.log('[RemoteScanner Client] Host presence received:', payload);
-      if (onHostStatusChange) {
-        onHostStatusChange({ connected: true, hostName: payload.hostName || 'iPad แคชเชียร์' });
-      }
+      if (destroyed) return;
+      hostConfirmed = true;
+      lastHostSeenAt = Date.now();
+      onHostStatusChange?.({
+        connected: true,
+        hostName: payload?.hostName || 'หน้าจอขาย (POS)',
+      });
     })
     .on('broadcast', { event: 'scan_ack' }, ({ payload }) => {
-      console.log('[RemoteScanner Client] Scan ack received:', payload);
-      if (onScanAck) {
-        onScanAck(payload);
-      }
+      if (destroyed) return;
+      hostConfirmed = true;
+      lastHostSeenAt = Date.now();
+      onHostStatusChange?.({
+        connected: true,
+        hostName: 'หน้าจอขาย (POS)',
+      });
+      onScanAck?.(payload);
     })
     .on('broadcast', { event: 'host_closed' }, () => {
-      if (onHostStatusChange) {
-        onHostStatusChange({ connected: false });
-      }
+      if (destroyed) return;
+      hostConfirmed = false;
+      onHostStatusChange?.({ connected: false, hostName: '' });
     });
 
+  // Fast 2.5s discovery loop while waiting for host, slower 8s heartbeat once confirmed
+  let tickCount = 0;
+  const pollTimer = setInterval(() => {
+    if (destroyed || !isSubscribed) return;
+    tickCount += 1;
+    if (!hostConfirmed) {
+      announceJoin();
+    } else {
+      if (Date.now() - lastHostSeenAt > 26000) {
+        hostConfirmed = false;
+        onHostStatusChange?.({ connected: false, hostName: '' });
+        announceJoin();
+      } else if (tickCount % 3 === 0) {
+        announceJoin();
+      }
+    }
+  }, 2500);
+
+  onChannelStateChange?.('connecting');
   channel.subscribe((status) => {
+    if (destroyed) return;
     if (status === 'SUBSCRIBED') {
-      isConnected = true;
-      console.log(`[RemoteScanner Client] Subscribed to room: ${channelName}`);
-      // Announce arrival to host
-      channel.send({
-        type: 'broadcast',
-        event: 'client_join',
-        payload: { clientId, deviceName, timestamp: Date.now() },
-      }).catch(() => {});
-
-      if (onHostStatusChange) {
-        onHostStatusChange({ connected: true, hostName: 'ห้อง ' + pairCode });
-      }
-
-      // Heartbeat every 10s
-      heartbeatTimer = setInterval(() => {
-        channel.send({
-          type: 'broadcast',
-          event: 'client_heartbeat',
-          payload: { clientId, deviceName, timestamp: Date.now() },
-        }).catch(() => {});
-      }, 10000);
-    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-      isConnected = false;
-      if (onHostStatusChange) {
-        onHostStatusChange({ connected: false });
-      }
+      isSubscribed = true;
+      onChannelStateChange?.('ready');
+      announceJoin();
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      isSubscribed = false;
+      hostConfirmed = false;
+      onChannelStateChange?.('error');
+      onHostStatusChange?.({ connected: false, hostName: '' });
+    } else if (status === 'CLOSED') {
+      isSubscribed = false;
+      hostConfirmed = false;
+      onChannelStateChange?.('closed');
+      onHostStatusChange?.({ connected: false, hostName: '' });
     }
   });
 
   return {
-    sendScan: (barcode) => {
+    sendScan: async (barcode) => {
       const scanId = 'scan_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
-      if (!isConnected) {
-        console.warn('[RemoteScanner Client] Cannot send scan: not connected');
+      if (!isSubscribed || destroyed) {
+        return { sent: false, hostConfirmed: false, scanId, reason: 'กำลังเชื่อมต่อสัญญาณ...' };
       }
-      return channel.send({
-        type: 'broadcast',
-        event: 'scan_barcode',
-        payload: {
-          clientId,
-          scanId,
-          barcode: String(barcode).trim(),
-          timestamp: Date.now(),
-        },
-      });
+      try {
+        const res = await channel.send({
+          type: 'broadcast',
+          event: 'scan_barcode',
+          payload: {
+            clientId,
+            deviceName,
+            scanId,
+            barcode: String(barcode).trim(),
+            timestamp: Date.now(),
+          },
+        });
+        return { sent: res === 'ok', hostConfirmed, scanId };
+      } catch (err) {
+        return { sent: false, hostConfirmed, scanId, reason: err?.message || 'ส่งไม่สำเร็จ' };
+      }
     },
     destroy: () => {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      destroyed = true;
+      clearInterval(pollTimer);
       try {
-        channel.send({
-          type: 'broadcast',
-          event: 'client_leave',
-          payload: { clientId, timestamp: Date.now() },
-        }).catch(() => {});
+        if (isSubscribed) {
+          channel
+            .send({
+              type: 'broadcast',
+              event: 'client_leave',
+              payload: { clientId, timestamp: Date.now() },
+            })
+            .catch(() => {});
+        }
         client.removeChannel(channel);
-      } catch (err) {
-        console.warn('[RemoteScanner Client] Error closing channel:', err);
+      } catch {
+        // ignore
       }
     },
   };

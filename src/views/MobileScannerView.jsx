@@ -27,12 +27,13 @@ import { playScanBeep, playClickSound, playErrorBuzz, unlockAudio } from '../uti
 export function MobileScannerView({ initialPairCode = '', onExit }) {
   // Pairing room state
   const [pairCode, setPairCode] = useState(
-    initialPairCode || localStorage.getItem('paruay_last_joined_pair') || '8821'
+    initialPairCode || localStorage.getItem('paruay_last_joined_pair') || ''
   );
   const [isChangingRoom, setIsChangingRoom] = useState(!initialPairCode && !localStorage.getItem('paruay_last_joined_pair'));
-  const [inputRoom, setInputRoom] = useState(pairCode);
+  const [inputRoom, setInputRoom] = useState(initialPairCode || localStorage.getItem('paruay_last_joined_pair') || '');
 
   // Connection state
+  const [channelState, setChannelState] = useState('connecting'); // 'connecting' | 'ready' | 'error' | 'unavailable'
   const [connectionStatus, setConnectionStatus] = useState({ connected: false, hostName: '' });
   const clientRef = useRef(null);
 
@@ -64,30 +65,42 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
   rotationRef.current = rotation;
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Remote Realtime Connection Controller
+  // Remote Realtime Connection Controller (single lifecycle owner — never double-connects!)
   // ──────────────────────────────────────────────────────────────────────────
-  const connectToRoom = useCallback((targetCode) => {
-    if (!targetCode || targetCode.length < 3) return;
-    if (clientRef.current) {
-      clientRef.current.destroy();
-      clientRef.current = null;
+  const selectRoom = useCallback((targetCode) => {
+    const clean = String(targetCode || '').replace(/\D/g, '').trim();
+    if (!clean || clean.length < 3) return;
+    try {
+      localStorage.setItem('paruay_last_joined_pair', clean);
+    } catch {
+      // ignore
     }
-
-    localStorage.setItem('paruay_last_joined_pair', targetCode);
-    setPairCode(targetCode);
+    setPairCode(clean);
+    setInputRoom(clean);
     setIsChangingRoom(false);
+  }, []);
+
+  useEffect(() => {
+    if (!pairCode || isChangingRoom) return undefined;
+
+    setConnectionStatus({ connected: false, hostName: '' });
+    setChannelState('connecting');
 
     const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
     const deviceName = isIos ? 'iPhone มือถือ' : 'Android มือถือ';
 
     const client = createScannerClient({
-      pairCode: targetCode,
+      pairCode,
       deviceName,
+      onChannelStateChange: (st) => {
+        if (isMountedRef.current) setChannelState(st);
+      },
       onHostStatusChange: (status) => {
-        setConnectionStatus(status);
+        if (isMountedRef.current) setConnectionStatus(status);
       },
       onScanAck: (ack) => {
-        setLastAck(ack);
+        if (!isMountedRef.current) return;
+        setLastAck({ ...ack, pending: false });
         setRecentScans((prev) => [
           {
             barcode: ack.barcode,
@@ -102,27 +115,36 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
     });
 
     clientRef.current = client;
-  }, []);
-
-  useEffect(() => {
-    if (pairCode && !isChangingRoom) {
-      connectToRoom(pairCode);
-    }
     return () => {
       if (clientRef.current) {
         clientRef.current.destroy();
         clientRef.current = null;
       }
     };
-  }, [pairCode, isChangingRoom, connectToRoom]);
+  }, [pairCode, isChangingRoom]);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Dispatch Barcode to iPad Host
+  // Dispatch Barcode to iPad/PC Host (also auto-detects Pairing QR codes!)
   // ──────────────────────────────────────────────────────────────────────────
   const sendBarcodeToHost = useCallback(
-    (code) => {
+    async (code) => {
       const cleanCode = String(code).trim();
       if (!cleanCode) return;
+
+      // Smart QR auto-pair: if user points scanner camera at the iPad's pairing QR, auto-join that room!
+      const pairMatch = cleanCode.match(/[?&]pair=(\d{4,6})/i);
+      if (pairMatch && pairMatch[1]) {
+        unlockAudio();
+        playScanBeep();
+        selectRoom(pairMatch[1]);
+        setLastAck({
+          barcode: `ห้อง ${pairMatch[1]}`,
+          productName: `กำลังเชื่อมต่อกับหน้าจอขายห้อง ${pairMatch[1]}...`,
+          price: 0,
+          pending: false,
+        });
+        return;
+      }
 
       const now = Date.now();
       const elapsed = now - lastScannedRef.current.time;
@@ -143,20 +165,38 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
         if (isMountedRef.current) setScanFlash(false);
       }, 240);
 
+      if (!clientRef.current) {
+        setLastAck({
+          barcode: cleanCode,
+          productName: 'ยังไม่ได้กรอกเลขห้อง — แตะปุ่ม "ห้อง" มุมขวาบนก่อน',
+          price: 0,
+          pending: false,
+        });
+        playErrorBuzz();
+        return;
+      }
+
       setLastAck({
         barcode: cleanCode,
-        productName: 'ส่งเข้าจอคิดเงินแล้ว',
+        productName: connectionStatus.connected
+          ? 'ส่งเข้าจอคิดเงินแล้ว...'
+          : `ส่งไปห้อง ${pairCode} แล้ว (ตรวจให้หน้าจอขายเปิดรับอยู่)`,
         price: 0,
         pending: true,
       });
 
-      if (clientRef.current) {
-        clientRef.current.sendScan(cleanCode);
-      } else {
-        console.warn('[MobileScanner] No active client connection');
+      const sendRes = await clientRef.current.sendScan(cleanCode);
+      if (!sendRes?.sent && isMountedRef.current) {
+        setLastAck({
+          barcode: cleanCode,
+          productName: sendRes?.reason || 'ส่งสัญญาณไม่สำเร็จ ลองสแกนใหม่',
+          price: 0,
+          pending: false,
+        });
+        playErrorBuzz();
       }
     },
-    []
+    [selectRoom, connectionStatus.connected, pairCode]
   );
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -372,11 +412,23 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
             <span className="text-[11px] text-slate-300">
               {connectionStatus.connected ? (
                 <span className="text-emerald-400 font-medium flex items-center gap-1">
-                  <span className="status-dot-pulse bg-emerald-400" /> เชื่อมกับ iPad แล้ว (ห้อง {pairCode})
+                  <span className="status-dot-pulse bg-emerald-400" /> เชื่อมกับจอขายแล้ว (ห้อง {pairCode})
+                </span>
+              ) : !pairCode ? (
+                <span className="text-amber-300 flex items-center gap-1">
+                  <WifiOff size={11} /> ส่อง QR บนจอขาย หรือแตะปุ่ม "ห้อง" เพื่อกรอกเลข 4 ตัว
+                </span>
+              ) : channelState === 'ready' ? (
+                <span className="text-amber-300 flex items-center gap-1">
+                  <Wifi size={11} className="animate-pulse" /> เข้าห้อง {pairCode} แล้ว — รอจอขายเปิดรับ...
+                </span>
+              ) : channelState === 'unavailable' ? (
+                <span className="text-red-300 flex items-center gap-1">
+                  <WifiOff size={11} /> ไม่พบการตั้งค่าคลาวด์
                 </span>
               ) : (
                 <span className="text-amber-300 flex items-center gap-1">
-                  <Wifi size={11} className="animate-pulse" /> รอเชื่อมต่อ iPad (ห้อง {pairCode})
+                  <Wifi size={11} className="animate-pulse" /> กำลังเชื่อมต่อห้อง {pairCode}...
                 </span>
               )}
             </span>
@@ -392,7 +444,7 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
             setIsChangingRoom(true);
           }}
         >
-          <span>ห้อง: <strong>{pairCode}</strong></span>
+          <span>ห้อง: <strong>{pairCode || 'เลือก'}</strong></span>
         </button>
       </div>
 
@@ -591,7 +643,7 @@ export function MobileScannerView({ initialPairCode = '', onExit }) {
               <button
                 type="button"
                 className="btn btn-primary flex-1 font-bold"
-                onClick={() => connectToRoom(inputRoom)}
+                onClick={() => selectRoom(inputRoom)}
                 disabled={inputRoom.length < 3}
               >
                 เชื่อมต่อ
