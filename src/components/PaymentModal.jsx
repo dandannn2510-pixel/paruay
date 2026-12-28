@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Banknote, QrCode, CheckCircle2, X, Upload, AlertTriangle, RotateCcw, Split, Users } from 'lucide-react';
+import { Banknote, QrCode, CheckCircle2, X, Upload, AlertTriangle, RotateCcw, Split, Users, BookMarked, Zap } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { playClickSound, playErrorBuzz } from '../utils/sound';
 import { bahtToSatang, satangToBaht, calcChangeSatang, formatSatang } from '../utils/money';
@@ -13,9 +13,12 @@ export function PaymentModal(props) {
 function PaymentModalInner({ onClose, onCompleteSale }) {
   const { cart, settings, setSettings, userRole, verifyAdminPin, customers } = useStore();
 
-  // Payment method: 'cash' | 'promptpay' | 'split'
+  // Payment method: 'cash' | 'promptpay' | 'split' | 'credit' (ลงบัญชีเชื่อ)
   const [method, setMethod] = useState('cash');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [creditCustomerName, setCreditCustomerName] = useState('');
+  const [creditCustomerPhone, setCreditCustomerPhone] = useState('');
+  const [creditNote, setCreditNote] = useState('');
 
   // Discount
   const [discount, setDiscount] = useState('');
@@ -50,19 +53,39 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
 
   const qrFileInputRef = useRef(null);
 
-  const quickBills = [
-    { label: 'พอดี', val: netTotal, isExact: true },
-    { label: '20', val: 20 },
-    { label: '50', val: 50 },
-    { label: '100', val: 100 },
-    { label: '500', val: 500 },
-    { label: '1,000', val: 1000 },
+  const additiveBills = [
+    { label: '+20', val: 20 },
+    { label: '+50', val: 50 },
+    { label: '+100', val: 100 },
+    { label: '+500', val: 500 },
+    { label: '+1,000', val: 1000 },
   ];
 
-  const handleQuickCash = (val) => {
+  // Additive banknote tap: tapping +100 then +20 gives 120!
+  const handleAddCashBill = (delta) => {
     playClickSound();
     setErrorMsg('');
-    setReceivedCash(String(val));
+    const current = parseFloat(receivedCash) || 0;
+    setReceivedCash(String(Number((current + delta).toFixed(2))));
+  };
+
+  // 1-Tap Exact Cash Checkout (saves 2 clicks on every exact-cash sale!)
+  const handleOneTapExactCash = () => {
+    playClickSound();
+    const sale = onCompleteSale({
+      paymentMethod: 'cash',
+      payments: null,
+      cashReceived: netTotal,
+      change: 0,
+      discount: satangToBaht(discountSatang),
+      customerId: selectedCustomerId || null,
+      cashierName: userRole === ROLES.STORE_OWNER ? 'เจ้าของร้าน' : 'พนักงานขาย',
+    });
+    if (sale) {
+      onClose();
+    } else {
+      setErrorMsg('บันทึกการขายไม่สำเร็จ ลองอีกครั้ง');
+    }
   };
 
   const handleDiscountChange = (val) => {
@@ -112,6 +135,15 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
       setErrorMsg('ยอดเงินสดและเงินโอนรวมกันยังน้อยกว่ายอดชำระ');
       return;
     }
+    if (method === 'credit' && !creditCustomerName.trim() && !selectedCustomerId) {
+      playErrorBuzz();
+      setErrorMsg('กรุณาระบุชื่อลูกค้าที่ลงบัญชีเชื่อ');
+      return;
+    }
+
+    const pickedCust = customers.find((c) => c.id === selectedCustomerId);
+    const resolvedCreditName = creditCustomerName.trim() || pickedCust?.displayName || '';
+    const resolvedCreditPhone = creditCustomerPhone.trim() || pickedCust?.phone || '';
 
     const payments =
       method === 'split'
@@ -124,10 +156,25 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
     const sale = onCompleteSale({
       paymentMethod: method,
       payments,
-      cashReceived: method === 'cash' ? satangToBaht(receivedCashSatang) : method === 'split' ? satangToBaht(splitSumSatang) : netTotal,
-      change: method === 'cash' ? satangToBaht(changeInfo.changeSatang) : method === 'split' ? satangToBaht(splitChangeInfo.changeSatang) : 0,
+      cashReceived:
+        method === 'cash'
+          ? satangToBaht(receivedCashSatang)
+          : method === 'split'
+          ? satangToBaht(splitSumSatang)
+          : method === 'credit'
+          ? 0
+          : netTotal,
+      change:
+        method === 'cash'
+          ? satangToBaht(changeInfo.changeSatang)
+          : method === 'split'
+          ? satangToBaht(splitChangeInfo.changeSatang)
+          : 0,
       discount: satangToBaht(discountSatang),
       customerId: selectedCustomerId || null,
+      creditCustomerName: resolvedCreditName,
+      creditCustomerPhone: resolvedCreditPhone,
+      creditNote: creditNote.trim(),
       cashierName: userRole === ROLES.STORE_OWNER ? 'เจ้าของร้าน' : 'พนักงานขาย',
     });
 
@@ -180,24 +227,38 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
         {/* Method Tabs */}
         <div className="mode-toggle-group">
           <button type="button" className={`mode-btn ${method === 'cash' ? 'active' : ''}`} onClick={() => setMethod('cash')}>
-            <Banknote size={18} />
+            <Banknote size={17} />
             <span>เงินสด</span>
           </button>
           <button type="button" className={`mode-btn ${method === 'promptpay' ? 'active' : ''}`} onClick={() => setMethod('promptpay')}>
-            <QrCode size={18} />
+            <QrCode size={17} />
             <span>สแกน QR</span>
           </button>
           <button type="button" className={`mode-btn ${method === 'split' ? 'active' : ''}`} onClick={() => setMethod('split')}>
-            <Split size={18} />
+            <Split size={17} />
             <span>แบ่งจ่าย</span>
+          </button>
+          <button type="button" className={`mode-btn ${method === 'credit' ? 'active' : ''}`} onClick={() => setMethod('credit')}>
+            <BookMarked size={17} />
+            <span>ลงเชื่อ</span>
           </button>
         </div>
 
         {/* Cash */}
         {method === 'cash' && (
           <div className="cash-tab-body">
+            {/* 1-Tap Exact Cash Finish */}
+            <button
+              type="button"
+              className="btn btn-primary w-full mb-3"
+              onClick={handleOneTapExactCash}
+            >
+              <Zap size={17} />
+              <span>รับเงินสดพอดี ({formatSatang(netTotalSatang)} ฿) — จบเลยใน 1 แตะ</span>
+            </button>
+
             <div className="form-group">
-              <label className="form-label">เงินที่รับจากลูกค้า (บาท)</label>
+              <label className="form-label">หรือแตะบวกแบงก์ที่ลูกค้ารับมา (เช่น กด +100 แล้ว +20 = 120)</label>
               <div className="big-input-wrapper">
                 <input
                   type="number"
@@ -221,12 +282,22 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
 
             <div className="chips-container">
               <div className="chip-list">
-                {quickBills.map((bill, idx) => (
+                <button
+                  type="button"
+                  className={`quick-chip exact-chip ${receivedCash === String(netTotal) ? 'active' : ''}`}
+                  onClick={() => {
+                    playClickSound();
+                    setReceivedCash(String(netTotal));
+                  }}
+                >
+                  พอดี
+                </button>
+                {additiveBills.map((bill, idx) => (
                   <button
                     key={idx}
                     type="button"
-                    className={`quick-chip ${bill.isExact ? 'exact-chip' : ''} ${receivedCash === String(bill.val) ? 'active' : ''}`}
-                    onClick={() => handleQuickCash(bill.val)}
+                    className="quick-chip"
+                    onClick={() => handleAddCashBill(bill.val)}
                   >
                     {bill.label}
                   </button>
@@ -329,6 +400,48 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
           </div>
         )}
 
+        {/* Credit / Tab ("ลงบัญชีเชื่อ") */}
+        {method === 'credit' && (
+          <div className="cash-tab-body">
+            <p className="text-xs text-muted mb-3">
+              บันทึกเป็นยอดค้างจ่ายในเมนู <strong>ลูกค้าและแต้ม → บัญชีเงินเชื่อ</strong> เพื่อให้กดรับชำระเงินย้อนหลังได้
+            </p>
+            <div className="form-group">
+              <label className="form-label">ชื่อลูกค้าที่ลงเชื่อ *:</label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="เช่น ป้าแดง ซอย 3, ลุงสมชาย"
+                value={creditCustomerName}
+                onChange={(e) => setCreditCustomerName(e.target.value)}
+                autoFocus
+              />
+            </div>
+            <div className="form-row">
+              <div className="form-group flex-1">
+                <label className="form-label">เบอร์โทร (ไม่บังคับ):</label>
+                <input
+                  type="tel"
+                  className="form-control"
+                  placeholder="08x-xxx-xxxx"
+                  value={creditCustomerPhone}
+                  onChange={(e) => setCreditCustomerPhone(e.target.value)}
+                />
+              </div>
+              <div className="form-group flex-1">
+                <label className="form-label">หมายเหตุ (ไม่บังคับ):</label>
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="เช่น จ่ายสิ้นเดือน"
+                  value={creditNote}
+                  onChange={(e) => setCreditNote(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Optional Customer & Bill Discount */}
         <div className="discount-collapsible flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2">
@@ -395,7 +508,8 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
             onClick={handleConfirmPayment}
             disabled={
               (method === 'cash' && (!changeInfo.sufficient || receivedCashSatang === 0)) ||
-              (method === 'split' && (!splitChangeInfo.sufficient || splitSumSatang === 0))
+              (method === 'split' && (!splitChangeInfo.sufficient || splitSumSatang === 0)) ||
+              (method === 'credit' && !creditCustomerName.trim() && !selectedCustomerId)
             }
           >
             <CheckCircle2 size={20} />
@@ -404,6 +518,8 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
                 ? 'บันทึกการรับเงินสด'
                 : method === 'split'
                 ? 'บันทึกการแบ่งจ่าย'
+                : method === 'credit'
+                ? `บันทึกยอดค้างจ่าย (${formatSatang(netTotalSatang)} ฿)`
                 : 'ยืนยันเห็นยอดโอนแล้ว'}
             </span>
           </button>

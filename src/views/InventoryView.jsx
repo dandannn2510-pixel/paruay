@@ -61,6 +61,7 @@ export function InventoryView({ onNavigate }) {
     (p) => p.active !== false && (Number(p.stock) || 0) <= (Number(p.minStockAlert) || 5)
   ).length;
   const totalDiscontinued = products.filter((p) => p.active === false).length;
+  const needsNameCount = products.filter((p) => p.active !== false && Boolean(p.needsNameUpdate)).length;
   const totalStockRetailValue = products
     .filter((p) => p.active !== false)
     .reduce((sum, p) => sum + (Number(p.sellPrice) || 0) * (Number(p.stock) || 0), 0);
@@ -70,7 +71,8 @@ export function InventoryView({ onNavigate }) {
     const matchSearch =
       !q ||
       p.name.toLowerCase().includes(q) ||
-      (p.barcode && String(p.barcode).toLowerCase().includes(q));
+      (p.barcode && String(p.barcode).toLowerCase().includes(q)) ||
+      (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').toLowerCase().includes(q)));
     const matchCategory = categoryFilter === 'all' || p.categoryId === categoryFilter;
 
     let matchStatus = true;
@@ -80,6 +82,7 @@ export function InventoryView({ onNavigate }) {
     if (statusFilter === 'out') matchStatus = p.active !== false && stockVal <= 0;
     else if (statusFilter === 'low') matchStatus = p.active !== false && stockVal > 0 && stockVal <= minAlert;
     else if (statusFilter === 'normal') matchStatus = p.active !== false && stockVal > minAlert;
+    else if (statusFilter === 'needs_name') matchStatus = p.active !== false && Boolean(p.needsNameUpdate);
     else if (statusFilter === 'discontinued') matchStatus = p.active === false;
     else if (statusFilter === 'all') matchStatus = p.active !== false;
 
@@ -249,6 +252,7 @@ export function InventoryView({ onNavigate }) {
           aria-label="กรองตามสถานะสต็อก"
         >
           <option value="all">สินค้าที่วางขายทั้งหมด</option>
+          <option value="needs_name">รอตั้งชื่อ ({needsNameCount})</option>
           <option value="normal">สต็อกปกติ</option>
           <option value="low">ใกล้หมด</option>
           <option value="out">หมดสต็อก (0)</option>

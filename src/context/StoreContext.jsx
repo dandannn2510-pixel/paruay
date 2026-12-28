@@ -485,6 +485,9 @@ function StoreProviderInner({ children, auth }) {
     discount = 0,
     cashierName = currentUser?.fullName || 'เจ้าของร้าน',
     customerId = null,
+    creditCustomerName = '',
+    creditCustomerPhone = '',
+    creditNote = '',
     idempotencyKey = null,
   }) => {
     if (!hasPermission(userRole, PERMISSIONS.POS_SELL)) {
@@ -511,6 +514,17 @@ function StoreProviderInner({ children, auth }) {
       return null;
     }
 
+    const enrichedSale =
+      paymentMethod === 'credit'
+        ? {
+            ...res.sale,
+            creditStatus: 'unpaid',
+            creditCustomerName: String(creditCustomerName || '').trim() || 'ลูกค้าเงินเชื่อ',
+            creditCustomerPhone: String(creditCustomerPhone || '').trim(),
+            creditNote: String(creditNote || '').trim(),
+          }
+        : res.sale;
+
     if (!res.duplicate) {
       if (stockTrackingOn) {
         setProducts(res.nextProducts);
@@ -518,7 +532,7 @@ function StoreProviderInner({ children, auth }) {
           setStockMovements((prev) => [...res.newMovements, ...prev]);
         }
       }
-      setSalesHistory((prev) => [res.sale, ...prev]);
+      setSalesHistory((prev) => [enrichedSale, ...prev]);
 
       // Award loyalty points (1 point per 25 Baht spent) if customer attached
       if (customerId) {
@@ -542,14 +556,19 @@ function StoreProviderInner({ children, auth }) {
         }
       }
 
-      // Update active shift accurately in Satang
+      // Update active shift accurately in Satang (unpaid credit bills do NOT add to cash/promptpay until settled!)
       if (activeShift && activeShift.status === 'open') {
-        const saleCashSatang = (res.sale.payments || [])
-          .filter((p) => p.method === 'cash')
-          .reduce((s, p) => s + p.amountSatang, 0);
-        const salePromptSatang = (res.sale.payments || [])
-          .filter((p) => p.method !== 'cash')
-          .reduce((s, p) => s + p.amountSatang, 0);
+        const isCreditSale = paymentMethod === 'credit';
+        const saleCashSatang = isCreditSale
+          ? 0
+          : (res.sale.payments || [])
+              .filter((p) => p.method === 'cash')
+              .reduce((s, p) => s + p.amountSatang, 0);
+        const salePromptSatang = isCreditSale
+          ? 0
+          : (res.sale.payments || [])
+              .filter((p) => p.method === 'promptpay' || p.method === 'transfer')
+              .reduce((s, p) => s + p.amountSatang, 0);
 
         setActiveShift((prev) => {
           if (!prev) return prev;
@@ -572,15 +591,15 @@ function StoreProviderInner({ children, auth }) {
       // Queue for offline-first sync
       queueOfflineOperation({
         storeId,
-        idempotencyKey: res.sale.idempotencyKey,
+        idempotencyKey: enrichedSale.idempotencyKey,
         type: 'sale',
-        payload: res.sale,
+        payload: enrichedSale,
       }).then(() => triggerSyncNow());
     }
 
     if (settings.soundEnabled) playCashRegisterChime();
     setCart([]);
-    return res.sale;
+    return enrichedSale;
   };
 
   const refundOrVoidSale = ({ saleId, mode = 'refunded', reason, restockItems = true }) => {
@@ -775,6 +794,9 @@ function StoreProviderInner({ children, auth }) {
     if (!linkedProduct) {
       linkedProduct = products.find((p) => p.id === productId) || null;
     }
+    if (linkedProduct && activeStore?.cloudBacked) {
+      upsertCloudStoreProduct(storeId, linkedProduct).catch(() => {});
+    }
     return { success: Boolean(linkedProduct), product: linkedProduct };
   };
 
@@ -837,18 +859,22 @@ function StoreProviderInner({ children, auth }) {
 
   const updateProduct = (productId, updates) => {
     if (!hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT)) return false;
+    let updatedItem = null;
     setProducts((prev) =>
-      prev.map((p) =>
-        p.id === productId
-          ? {
-              ...p,
-              ...updates,
-              barcode: updates.barcode !== undefined ? String(updates.barcode).trim() : p.barcode,
-              baseUnit: updates.baseUnit || updates.unit || p.baseUnit || p.unit,
-            }
-          : p
-      )
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        updatedItem = {
+          ...p,
+          ...updates,
+          barcode: updates.barcode !== undefined ? String(updates.barcode).trim() : p.barcode,
+          baseUnit: updates.baseUnit || updates.unit || p.baseUnit || p.unit,
+        };
+        return updatedItem;
+      })
     );
+    if (updatedItem && activeStore?.cloudBacked) {
+      upsertCloudStoreProduct(storeId, updatedItem).catch(() => {});
+    }
     return true;
   };
 
@@ -869,18 +895,58 @@ function StoreProviderInner({ children, auth }) {
   const updateProductPrice = (productId, newSellPrice, newCostPrice = null) => {
     const parsedSell = Number(newSellPrice);
     if (!Number.isFinite(parsedSell) || parsedSell <= 0) return false;
+    let updatedItem = null;
     setProducts((prev) =>
       prev.map((p) => {
         if (p.id !== productId) return p;
-        return {
+        updatedItem = {
           ...p,
           sellPrice: parsedSell,
           ...(newCostPrice !== null && newCostPrice !== '' && Number.isFinite(Number(newCostPrice))
             ? { costPrice: Number(newCostPrice) }
             : {}),
         };
+        return updatedItem;
       })
     );
+    if (updatedItem && activeStore?.cloudBacked) {
+      upsertCloudStoreProduct(storeId, updatedItem).catch(() => {});
+    }
+    return true;
+  };
+
+  // Mark an unpaid credit ("ลงบัญชีเชื่อ") sale as settled (paid by cash or promptpay)
+  const settleCreditSale = (saleId, settledMethod = 'cash') => {
+    const target = salesHistory.find((s) => s.id === saleId && s.paymentMethod === 'credit' && s.creditStatus !== 'paid');
+    if (!target) return false;
+    const paidAt = new Date().toISOString();
+    setSalesHistory((prev) =>
+      prev.map((s) =>
+        s.id === saleId
+          ? {
+              ...s,
+              creditStatus: 'paid',
+              settledMethod,
+              paidAt,
+            }
+          : s
+      )
+    );
+    if (activeShift) {
+      const amtSatang = target.totalSatang ?? bahtToSatang(target.total || 0);
+      setActiveShift((prev) => {
+        if (!prev) return prev;
+        const nextCash = (prev.cashSalesSatang || 0) + (settledMethod === 'cash' ? amtSatang : 0);
+        const nextPp = (prev.promptpaySalesSatang || 0) + (settledMethod === 'promptpay' ? amtSatang : 0);
+        return {
+          ...prev,
+          cashSalesSatang: nextCash,
+          promptpaySalesSatang: nextPp,
+          cashSales: satangToBaht(nextCash),
+          promptpaySales: satangToBaht(nextPp),
+        };
+      });
+    }
     return true;
   };
 
@@ -1226,6 +1292,7 @@ function StoreProviderInner({ children, auth }) {
         deleteParkedBill,
         checkoutSale,
         refundOrVoidSale,
+        settleCreditSale,
         restockProduct,
         adjustStock,
         updateProductPrice,

@@ -48,6 +48,10 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
   // Form States
   const [name, setName] = useState(product.name || '');
   const [barcode, setBarcode] = useState(product.barcode || '');
+  const [aliasBarcodes, setAliasBarcodes] = useState(() =>
+    Array.isArray(product.aliasBarcodes) ? product.aliasBarcodes : []
+  );
+  const [newAliasInput, setNewAliasInput] = useState('');
   const [categoryId, setCategoryId] = useState(product.categoryId || 'cat_dry_food');
   const [type, setType] = useState(product.type || (product.isWeighted ? 'fresh' : 'packaged'));
   const [isWeighted, setIsWeighted] = useState(Boolean(product.isWeighted));
@@ -80,6 +84,8 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
     if (product) {
       setName(product.name || '');
       setBarcode(product.barcode || '');
+      setAliasBarcodes(Array.isArray(product.aliasBarcodes) ? product.aliasBarcodes : []);
+      setNewAliasInput('');
       setCategoryId(product.categoryId || 'cat_dry_food');
       setType(product.type || (product.isWeighted ? 'fresh' : 'packaged'));
       setIsWeighted(Boolean(product.isWeighted));
@@ -239,10 +245,12 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
     const parsedNewStock = parseFloat(newStockInput);
     const hasStockChanged = !isNaN(parsedNewStock) && parsedNewStock !== currentStock;
 
-    // 1. Update basic fields, price, active status, image
+    // 1. Update basic fields, price, active status, image, aliasBarcodes (and clear needsNameUpdate!)
     updateProduct(product.id, {
       name: name.trim(),
       barcode: barcode.trim(),
+      aliasBarcodes,
+      needsNameUpdate: false,
       categoryId,
       type,
       isWeighted,
@@ -590,6 +598,52 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* Multi-Scent / Multi-Flavor Linked Alias Barcodes */}
+            <div className="form-group mb-2">
+              <label className="form-label font-bold text-xs">
+                บาร์โค้ดที่ผูกเพิ่ม (หลายกลิ่น / หลายรส ราคาเดียวกัน · {aliasBarcodes.length} รหัส):
+              </label>
+              <div className="flex gap-1 mb-2">
+                <input
+                  type="text"
+                  className="form-control form-control-sm font-mono flex-1"
+                  placeholder="ยิงหรือพิมพ์บาร์โค้ดกลิ่น/รสอื่นแล้วกดเพิ่ม..."
+                  value={newAliasInput}
+                  onChange={(e) => setNewAliasInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    const c = newAliasInput.trim();
+                    if (!c || c === barcode.trim() || aliasBarcodes.includes(c)) return;
+                    setAliasBarcodes((prev) => [...prev, c]);
+                    setNewAliasInput('');
+                  }}
+                >
+                  <Plus size={14} /> ผูกเพิ่ม
+                </button>
+              </div>
+              {aliasBarcodes.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {aliasBarcodes.map((code) => (
+                    <span key={code} className="hub-miss-chip">
+                      <span>{code}</span>
+                      <button
+                        type="button"
+                        className="text-danger"
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                        title="ลบบาร์โค้ดนี้"
+                        onClick={() => setAliasBarcodes((prev) => prev.filter((x) => x !== code))}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="form-row">

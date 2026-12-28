@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { Users, Plus, Gift, Tag, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import { Users, Plus, Gift, Tag, ShieldCheck, CheckCircle2, BookMarked, Banknote, QrCode } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatBaht } from '../utils/money';
 
 export function CustomersView() {
-  const { customers, promotions, addCustomer, redeemCustomerPoints, addPromotion } = useStore();
+  const { customers, promotions, salesHistory, addCustomer, redeemCustomerPoints, addPromotion, settleCreditSale } = useStore();
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [consent, setConsent] = useState(false);
@@ -44,13 +44,18 @@ export function CustomersView() {
     showToast('บันทึกโปรโมชั่นแล้ว');
   };
 
+  const unpaidCredits = salesHistory.filter(
+    (s) => s.paymentMethod === 'credit' && s.status !== 'voided' && s.status !== 'refunded' && s.creditStatus !== 'paid'
+  );
+  const totalUnpaidCredit = unpaidCredits.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+
   return (
     <div className="page-shell">
       <div className="section-header">
         <div>
-          <h2>สมาชิกของร้านและโปรโมชั่น</h2>
+          <h2>สมาชิก เงินเชื่อ และโปรโมชั่น</h2>
           <p className="section-subtitle">
-            สะสมแต้ม แลกส่วนลด และจัดการโปรโมชั่นเฉพาะร้านของคุณ ข้อมูลลูกค้าแยกออกจากบัญชีแพลตฟอร์มและร้านอื่น
+            ติดตามยอดค้างจ่ายลูกค้าประจำ (ลงบัญชีเชื่อ) สะสมแต้ม และจัดการโปรโมชั่นเฉพาะร้านของคุณ
           </p>
         </div>
       </div>
@@ -61,6 +66,69 @@ export function CustomersView() {
           <span>{toast}</span>
         </div>
       )}
+
+      {/* Unpaid Credit / Community Tab Ledger ("สมุดบัญชีเงินเชื่อ") */}
+      <div className="pos-card-box mb-6">
+        <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+          <h3 className="card-box-title mb-0">
+            <BookMarked size={18} className="text-primary" />
+            <span>สมุดบัญชีเงินเชื่อ / ค้างจ่าย ({unpaidCredits.length} บิล)</span>
+          </h3>
+          <span className={`status-pill ${unpaidCredits.length > 0 ? 'status-out' : 'status-normal'}`}>
+            ยอดค้างรับรวม: {formatBaht(totalUnpaidCredit)}
+          </span>
+        </div>
+
+        {unpaidCredits.length === 0 ? (
+          <p className="text-sm text-muted py-3">
+            ยังไม่มีบิลค้างจ่าย — หากลูกค้าขอลงเชื่อ สามารถเลือกแท็บ <strong>"ลงเชื่อ"</strong> ในหน้าเก็บเงินได้ทันที
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {unpaidCredits.map((s) => (
+              <div key={s.id} className="fast-scan-row">
+                <div className="min-w-0 flex-1">
+                  <strong className="block text-sm">
+                    {s.creditCustomerName || 'ลูกค้าเงินเชื่อ'}
+                    {s.creditCustomerPhone ? ` (${s.creditCustomerPhone})` : ''}
+                  </strong>
+                  <span className="text-xs text-muted">
+                    บิล {s.billNumber} · {new Date(s.createdAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })}
+                    {s.creditNote ? ` · ${s.creditNote}` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <strong className="font-mono text-base text-danger">{formatBaht(s.total)}</strong>
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    onClick={() => {
+                      if (settleCreditSale(s.id, 'cash')) {
+                        showToast(`รับชำระเงินสดจาก ${s.creditCustomerName || 'ลูกค้า'} (${formatBaht(s.total)}) แล้ว`);
+                      }
+                    }}
+                  >
+                    <Banknote size={14} />
+                    <span>รับสด</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      if (settleCreditSale(s.id, 'promptpay')) {
+                        showToast(`รับโอนชำระจาก ${s.creditCustomerName || 'ลูกค้า'} (${formatBaht(s.total)}) แล้ว`);
+                      }
+                    }}
+                  >
+                    <QrCode size={14} />
+                    <span>รับโอน</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="inline-alert inline-alert-info mb-4">
         <ShieldCheck size={18} />

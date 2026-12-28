@@ -19,6 +19,10 @@ import {
   Printer,
   Package,
   ScanBarcode,
+  Calculator,
+  ChevronDown,
+  Undo2,
+  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useHardwareScanner } from '../hooks/useHardwareScanner';
@@ -58,6 +62,7 @@ export function PosView({ onOpenMenu }) {
     clearCart,
     parkBill,
     checkoutSale,
+    refundOrVoidSale,
     addProduct,
   } = useStore();
 
@@ -80,9 +85,15 @@ export function PosView({ onOpenMenu }) {
   const [isEasyAddOpen, setIsEasyAddOpen] = useState(false);
   const [isTwoShotOpen, setIsTwoShotOpen] = useState(false);
   const [isBulkScanOpen, setIsBulkScanOpen] = useState(false);
+  const [isQuickCalcOpen, setIsQuickCalcOpen] = useState(false);
+  const [quickCalcPrice, setQuickCalcPrice] = useState('');
+  const [quickCalcLabel, setQuickCalcLabel] = useState('สินค้าทั่วไป');
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
+  const [qtyPickerCartId, setQtyPickerCartId] = useState(null);
   const [editingPriceProduct, setEditingPriceProduct] = useState(null);
   const [receiptSale, setReceiptSale] = useState(null);
   const [checkoutSuccessToast, setCheckoutSuccessToast] = useState(null);
+  const [voidNotice, setVoidNotice] = useState('');
 
   // Remote Handheld Scanner
   const [pairCode, setPairCode] = useState(getOrCreatePairCode);
@@ -232,38 +243,94 @@ export function PosView({ onOpenMenu }) {
       setCheckoutSuccessToast({
         sale: saleResult,
         billNumber: saleResult.billNumber,
-        totalSatang: saleResult.totalSatang,
-        changeSatang: saleResult.changeSatang || 0,
+        totalSatang: saleResult.totalSatang ?? bahtToSatang(saleResult.total),
+        changeSatang: saleResult.changeSatang ?? bahtToSatang(saleResult.change || 0),
+        paymentMethod: saleResult.paymentMethod,
       });
       setIsMobileCartExpanded(false);
-      setTimeout(() => setCheckoutSuccessToast(null), 5000);
+      setTimeout(() => setCheckoutSuccessToast(null), 12000);
     }
     return saleResult;
   };
 
+  const handleQuickUndoLastSale = () => {
+    if (!checkoutSuccessToast?.sale?.id) return;
+    if (!window.confirm(`ยืนยันยกเลิกบิล ${checkoutSuccessToast.billNumber} (${formatSatang(checkoutSuccessToast.totalSatang)} ฿)?`)) {
+      return;
+    }
+    const res = refundOrVoidSale({
+      saleId: checkoutSuccessToast.sale.id,
+      mode: 'voided',
+      reason: 'ยกเลิกบิลด่วนจากหน้าขาย',
+      restockItems: stockTrackingOn,
+    });
+    if (res?.success) {
+      setCheckoutSuccessToast(null);
+      setVoidNotice(`ยกเลิกบิล ${checkoutSuccessToast.billNumber} เรียบร้อยแล้ว`);
+      setTimeout(() => setVoidNotice(''), 3500);
+    }
+  };
+
+  const handleQuickCalcAdd = (priceValue, labelOverride = null) => {
+    const p = parseFloat(priceValue);
+    if (!Number.isFinite(p) || p <= 0) return;
+    playClickSound();
+    addToCart(null, {
+      isUnregistered: true,
+      customName: labelOverride || quickCalcLabel || 'สินค้าทั่วไป',
+      customPrice: p,
+      customCost: 0,
+      quantity: 1,
+      barcode: 'QUICK_PRICE',
+    });
+    setQuickCalcPrice('');
+  };
+
   return (
     <div className="pos-layout">
+      {voidNotice && (
+        <div className="floating-sale-toast" style={{ background: '#334155' }}>
+          <CheckCircle2 size={20} />
+          <div className="toast-content flex-1">
+            <h4 className="font-bold">{voidNotice}</h4>
+          </div>
+        </div>
+      )}
+
       {checkoutSuccessToast && (
         <div className="floating-sale-toast">
           <CheckCircle2 size={22} />
           <div className="toast-content flex-1">
-            <h4 className="font-bold">บันทึกการขายแล้ว</h4>
+            <h4 className="font-bold">
+              {checkoutSuccessToast.paymentMethod === 'credit' ? 'ลงบัญชีเชื่อแล้ว' : 'บันทึกการขายแล้ว'}
+            </h4>
             <p className="text-xs tabular-nums">
               ยอด {formatSatang(checkoutSuccessToast.totalSatang)} บาท
               {checkoutSuccessToast.changeSatang > 0 && ` · เงินทอน ${formatSatang(checkoutSuccessToast.changeSatang)} ฿`}
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => {
-              setReceiptSale(checkoutSuccessToast.sale);
-              setCheckoutSuccessToast(null);
-            }}
-          >
-            <Printer size={14} />
-            <span>ใบเสร็จ</span>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleQuickUndoLastSale}
+              title="ยกเลิกบิลที่เพิ่งบันทึกเมื่อกี้ทันที"
+            >
+              <Undo2 size={14} />
+              <span>ยกเลิกบิลนี้</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setReceiptSale(checkoutSuccessToast.sale);
+                setCheckoutSuccessToast(null);
+              }}
+            >
+              <Printer size={14} />
+              <span>ใบเสร็จ</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -308,56 +375,73 @@ export function PosView({ onOpenMenu }) {
                 playClickSound();
                 setIsFastScanOpen(true);
               }}
-              title="โหมดสแกนคิดเงินเร็ว (สแกน -> ตรวจบิล -> รับเงิน)"
+              title="สแกนคิดเงินเร็ว (สแกน -> ตรวจบิล -> รับเงิน)"
             >
               <ScanBarcode size={18} />
-              <span className="btn-text-responsive">สแกนคิดเงินเร็ว</span>
+              <span className="btn-text-responsive">สแกนคิดเงิน</span>
             </button>
 
             <button
               type="button"
               className="btn btn-secondary btn-pos-tool"
               onClick={() => {
-                unlockAudio();
-                setIsCameraOpen(true);
+                playClickSound();
+                setIsQuickCalcOpen(true);
               }}
-              title="เปิดกล้องสแกนบาร์โค้ด"
+              title="กดราคาด่วนสำหรับสินค้าไม่มีบาร์โค้ด (เช่น น้ำแข็ง ผักกำ ขนม)"
             >
-              <Camera size={18} />
-              <span className="btn-text-responsive">สแกน</span>
+              <Calculator size={17} />
+              <span className="btn-text-responsive">กดราคาด่วน</span>
             </button>
 
-            <button
-              type="button"
-              className={`btn btn-secondary btn-pos-tool ${remoteClientStatus.connected ? 'is-connected' : ''}`}
-              onClick={() => setIsRemotePairModalOpen(true)}
-              title="ใช้มือถือเป็นเครื่องสแกนไร้สาย"
-            >
-              <Smartphone size={18} />
-              <span className="btn-text-responsive">{remoteClientStatus.connected ? 'เชื่อมแล้ว' : 'ต่อมือถือ'}</span>
-            </button>
+            <div className="pos-tools-dropdown-wrap">
+              <button
+                type="button"
+                className="btn btn-secondary btn-pos-tool"
+                onClick={() => {
+                  playClickSound();
+                  setIsToolsMenuOpen((v) => !v);
+                }}
+              >
+                <Plus size={17} />
+                <span className="btn-text-responsive">
+                  เพิ่มของ{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}
+                </span>
+                <ChevronDown size={14} />
+              </button>
 
-            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsEasyAddOpen(true)} title="เพิ่มสินค้าใหม่">
-              <Plus size={18} />
-              <span className="btn-text-responsive">เพิ่มสินค้า</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-pos-tool"
-              onClick={() => setIsBulkScanOpen(true)}
-              title="สแกนเพิ่มสินค้าต่อเนื่องหลายรายการ"
-            >
-              <Barcode size={17} />
-              <span className="btn-text-responsive">
-                สแกนเพิ่มต่อเนื่อง{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}
-              </span>
-            </button>
-
-            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsTwoShotOpen(true)} title="ถ่ายรูปฉลากและบาร์โค้ด">
-              <Sparkles size={17} />
-              <span className="btn-text-responsive">ถ่าย 2 รูป</span>
-            </button>
+              {isToolsMenuOpen && (
+                <div className="pos-tools-menu" onClick={() => setIsToolsMenuOpen(false)}>
+                  <button type="button" className="pos-tools-item" onClick={() => setIsEasyAddOpen(true)}>
+                    <Plus size={15} />
+                    <span>เพิ่มสินค้าใหม่เข้าร้าน</span>
+                  </button>
+                  <button type="button" className="pos-tools-item" onClick={() => setIsBulkScanOpen(true)}>
+                    <Barcode size={15} />
+                    <span>สแกนเพิ่มสินค้าต่อเนื่อง{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}</span>
+                  </button>
+                  <button type="button" className="pos-tools-item" onClick={() => setIsTwoShotOpen(true)}>
+                    <Sparkles size={15} />
+                    <span>ถ่าย 2 รูปเพิ่มสินค้า (AI)</span>
+                  </button>
+                  <button type="button" className="pos-tools-item" onClick={() => setIsRemotePairModalOpen(true)}>
+                    <Smartphone size={15} />
+                    <span>{remoteClientStatus.connected ? 'มือถือสแกน: เชื่อมแล้ว' : 'ต่อมือถือเป็นปืนสแกนไร้สาย'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pos-tools-item"
+                    onClick={() => {
+                      unlockAudio();
+                      setIsCameraOpen(true);
+                    }}
+                  >
+                    <Camera size={15} />
+                    <span>กล้องสแกนแบบยิงลงบิลตรง</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {parkedBills.length > 0 && (
@@ -598,7 +682,14 @@ export function PosView({ onOpenMenu }) {
                         <button type="button" className="qty-btn" onClick={() => updateCartItemQty(item.cartItemId, item.qty - 1)} aria-label="ลดจำนวน">
                           <Minus size={14} />
                         </button>
-                        <span className="qty-number font-bold tabular-nums">{item.qty}</span>
+                        <button
+                          type="button"
+                          className="qty-number qty-tap-btn font-bold tabular-nums"
+                          title="แตะเพื่อเลือกจำนวนด่วน (2, 3, 5, 6, 10, 12)"
+                          onClick={() => setQtyPickerCartId((prev) => (prev === item.cartItemId ? null : item.cartItemId))}
+                        >
+                          {item.qty}
+                        </button>
                         <button type="button" className="qty-btn" onClick={() => updateCartItemQty(item.cartItemId, item.qty + 1)} aria-label="เพิ่มจำนวน">
                           <Plus size={14} />
                         </button>
@@ -615,6 +706,24 @@ export function PosView({ onOpenMenu }) {
                       <Trash2 size={16} />
                     </button>
                   </div>
+                  {qtyPickerCartId === item.cartItemId && !item.isWeighted && (
+                    <div className="qty-quick-strip">
+                      {[2, 3, 4, 5, 6, 10, 12].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`qty-quick-chip ${item.qty === n ? 'active' : ''}`}
+                          onClick={() => {
+                            playClickSound();
+                            updateCartItemQty(item.cartItemId, n);
+                            setQtyPickerCartId(null);
+                          }}
+                        >
+                          x{n}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -685,6 +794,80 @@ export function PosView({ onOpenMenu }) {
       />
       <ReceiptModal sale={receiptSale} isOpen={Boolean(receiptSale)} onClose={() => setReceiptSale(null)} />
       <BulkScanModal isOpen={isBulkScanOpen} onClose={() => setIsBulkScanOpen(false)} />
+
+      {/* 1-Second Quick-Price Calculator for Non-Barcode Items (น้ำแข็ง, ผักกำ, ขนมซอง 5฿) */}
+      {isQuickCalcOpen && (
+        <div className="modal-overlay" onClick={() => setIsQuickCalcOpen(false)}>
+          <div className="modal-content" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="header-info">
+                <Calculator size={20} className="text-primary" />
+                <div>
+                  <h3 className="modal-title">กดราคาด่วน (สินค้าไม่มีบาร์โค้ด)</h3>
+                  <p className="modal-subtitle">แตะราคา 1 ที ลงบิลทันทีเหมือนเครื่องคิดเลข</p>
+                </div>
+              </div>
+              <button type="button" className="icon-btn close-btn" onClick={() => setIsQuickCalcOpen(false)} aria-label="ปิด">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="modal-form-body">
+              <div className="flex flex-wrap gap-1 mb-3">
+                {['สินค้าทั่วไป', 'น้ำแข็ง', 'ผัก/ผลไม้', 'ขนม', 'ของแบ่งขาย', 'ถุงหิ้ว'].map((lbl) => (
+                  <button
+                    key={lbl}
+                    type="button"
+                    className={`quick-label-chip ${quickCalcLabel === lbl ? 'active' : ''}`}
+                    onClick={() => setQuickCalcLabel(lbl)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="quick-price-chips mb-3">
+                {[2, 5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 50].map((pr) => (
+                  <button
+                    key={pr}
+                    type="button"
+                    className="quick-price-chip"
+                    onClick={() => handleQuickCalcAdd(pr)}
+                  >
+                    +{pr}฿
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleQuickCalcAdd(quickCalcPrice);
+                }}
+                className="flex gap-2 mb-3"
+              >
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.25"
+                  min="0.25"
+                  className="form-control highlight-cash font-bold flex-1"
+                  placeholder="หรือพิมพ์ราคาอื่นแล้วกด Enter..."
+                  value={quickCalcPrice}
+                  onChange={(e) => setQuickCalcPrice(e.target.value)}
+                  autoFocus
+                />
+                <button type="submit" className="btn btn-primary" disabled={!quickCalcPrice}>
+                  ลงบิล
+                </button>
+              </form>
+              <div className="flex justify-between items-center pt-2 border-t text-sm">
+                <span>ในบิลตอนนี้: <strong>{cart.length} รายการ ({formatSatang(cartSubtotalSatang)} ฿)</strong></span>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setIsQuickCalcOpen(false)}>
+                  เสร็จสิ้น
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
