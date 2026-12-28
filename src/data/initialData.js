@@ -368,6 +368,7 @@ export const INITIAL_SETTINGS = {
   scannerBeep: true,
   vibrateOnScan: true,
   allowNegativeStock: true,
+  stockTrackingEnabled: true, // false = โหมดคิดเงินอย่างเดียว (ไม่คุมสต็อก/ไม่นับชิ้น)
 };
 
 export const INITIAL_SUPPLIERS = [

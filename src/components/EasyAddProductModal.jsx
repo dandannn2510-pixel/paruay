@@ -25,7 +25,8 @@ export function EasyAddProductModal(props) {
 
 function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot }) {
 
-  const { products, categories, addProduct } = useStore();
+  const { products, categories, settings, addProduct, findDuplicateProduct } = useStore();
+  const stockTrackingOn = settings.stockTrackingEnabled !== false;
 
   // Basic fields
   const [name, setName] = useState('');
@@ -101,10 +102,17 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
     }
   };
 
+  const duplicateMatch = findDuplicateProduct({ barcode: barcode.trim(), name: name.trim() });
+
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!name.trim() || !sellPrice) {
       alert('กรุณากรอกชื่อสินค้าและราคาขาย');
+      return;
+    }
+
+    if (duplicateMatch && (duplicateMatch.type === 'barcode' || duplicateMatch.type === 'unit_barcode')) {
+      alert(`บาร์โค้ดนี้เคยเพิ่มไว้แล้วในชื่อ "${duplicateMatch.product.name}" (ราคา ${duplicateMatch.product.sellPrice} บาท)`);
       return;
     }
 
@@ -118,11 +126,16 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
       isWeighted,
       sellPrice: parseFloat(sellPrice) || 0,
       costPrice: parseFloat(costPrice) || 0,
-      stock: parseFloat(stock) || 0,
-      minStockAlert: isWeighted ? 3 : 5,
+      stock: stockTrackingOn ? parseFloat(stock) || 0 : 0,
+      minStockAlert: stockTrackingOn ? (isWeighted ? 3 : 5) : 0,
       barcode: barcode.trim(),
       image: image || FALLBACK_IMAGE_BY_CATEGORY[categoryId] || PRODUCT_IMAGE_PRESETS[0].url,
     });
+
+    if (newProd?._duplicate) {
+      alert(`สินค้านี้เคยเพิ่มไว้แล้วในชื่อ "${newProd.name}"`);
+      return;
+    }
 
     playCashRegisterChime();
     onClose();
@@ -148,6 +161,15 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
         </div>
 
         <form onSubmit={handleSubmit} className="modal-form-body">
+          {duplicateMatch && (
+            <div className="inline-alert inline-alert-danger mb-3 text-xs">
+              <span>
+                <strong>สินค้านี้เคยเพิ่มไว้แล้ว:</strong> "{duplicateMatch.product.name}" (ราคา {Number(duplicateMatch.product.sellPrice || 0).toFixed(2)} บาท)
+                {duplicateMatch.type !== 'name' ? ' — บาร์โค้ดซ้ำ ไม่สามารถเพิ่มซ้ำได้' : ' — ชื่อซ้ำกับสินค้าที่มีอยู่แล้ว'}
+              </span>
+            </div>
+          )}
+
           {/* Promo banner to switch to 2-shot photo mode */}
           {onOpenTwoShot && (
             <div
@@ -340,7 +362,7 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
                   title="เปิดกล้องมือถือถ่ายรูปบาร์โค้ด เพื่อดึงรหัสมาใส่ให้อัตโนมัติ"
                 >
                   <Camera size={14} />
-                  <span>{isScanningBarcodePhoto ? 'กำลังอ่านบาร์โค้ด...' : '📸 ถ่ายรูปบาร์โค้ด'}</span>
+                  <span>{isScanningBarcodePhoto ? 'กำลังอ่านบาร์โค้ด...' : 'ถ่ายรูปบาร์โค้ด'}</span>
                 </button>
                 <button
                   type="button"
@@ -387,21 +409,23 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
                 </div>
               </div>
 
-              <div className="form-group" style={{ width: '130px' }}>
-                <input
-                  type="number"
-                  step={isWeighted ? '0.1' : '1'}
-                  min="0"
-                  className="form-control"
-                  value={stock}
-                  onChange={(e) => setStock(e.target.value)}
-                  placeholder="สต็อก"
-                  title="จำนวนสต็อก"
-                />
-              </div>
+              {stockTrackingOn && (
+                <div className="form-group" style={{ width: '130px' }}>
+                  <input
+                    type="number"
+                    step={isWeighted ? '0.1' : '1'}
+                    min="0"
+                    className="form-control"
+                    value={stock}
+                    onChange={(e) => setStock(e.target.value)}
+                    placeholder="สต็อก"
+                    title="จำนวนสต็อก"
+                  />
+                </div>
+              )}
             </div>
             <p className="text-xs text-muted mt-1">
-              💡 แตะ <strong>"📸 ถ่ายรูปบาร์โค้ด"</strong> เพื่อถ่ายภาพบาร์โค้ดบนซอง/กล่องสินค้า ระบบจะดึงรหัสมาใส่ให้ทันที ไม่ต้องพิมพ์เอง
+              แตะ <strong>"ถ่ายรูปบาร์โค้ด"</strong> หรือยิงปืนสแกนเพื่อดึงรหัสมาใส่ให้อัตโนมัติ (ระบบจะเตือนทันทีหากบาร์โค้ดนี้เคยเพิ่มไว้แล้ว)
             </p>
           </div>
 
@@ -410,7 +434,11 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
             <button type="button" className="btn btn-secondary" onClick={onClose}>
               ยกเลิก
             </button>
-            <button type="submit" className="btn btn-primary btn-large flex-1 font-bold">
+            <button
+              type="submit"
+              className="btn btn-primary btn-large flex-1 font-bold"
+              disabled={Boolean(duplicateMatch && duplicateMatch.type !== 'name')}
+            >
               <Check size={20} />
               <span>บันทึกสินค้าทันที</span>
             </button>

@@ -491,6 +491,7 @@ function StoreProviderInner({ children, auth }) {
       return null;
     }
 
+    const stockTrackingOn = settings.stockTrackingEnabled !== false;
     const res = executeCheckout({
       storeId,
       cart,
@@ -503,7 +504,7 @@ function StoreProviderInner({ children, auth }) {
       cashierName,
       customerId,
       idempotencyKey: idempotencyKey || generateIdempotencyKey('sale'),
-      allowNegativeStock: settings.allowNegativeStock !== false,
+      allowNegativeStock: !stockTrackingOn || settings.allowNegativeStock !== false,
     });
 
     if (!res.success) {
@@ -511,9 +512,11 @@ function StoreProviderInner({ children, auth }) {
     }
 
     if (!res.duplicate) {
-      setProducts(res.nextProducts);
-      if (res.newMovements.length > 0) {
-        setStockMovements((prev) => [...res.newMovements, ...prev]);
+      if (stockTrackingOn) {
+        setProducts(res.nextProducts);
+        if (res.newMovements.length > 0) {
+          setStockMovements((prev) => [...res.newMovements, ...prev]);
+        }
       }
       setSalesHistory((prev) => [res.sale, ...prev]);
 
@@ -673,8 +676,43 @@ function StoreProviderInner({ children, auth }) {
     return true;
   };
 
+  const findDuplicateProduct = useCallback(
+    ({ barcode = '', name = '', excludeId = null } = {}) => {
+      const cleanBarcode = String(barcode || '').trim();
+      const cleanName = String(name || '').trim().toLowerCase();
+      if (cleanBarcode) {
+        for (const p of products) {
+          if (excludeId && p.id === excludeId) continue;
+          if (String(p.barcode || '').trim() === cleanBarcode) {
+            return { type: 'barcode', product: p };
+          }
+          if (Array.isArray(p.units) && p.units.some((u) => String(u.barcode || '').trim() === cleanBarcode)) {
+            return { type: 'unit_barcode', product: p };
+          }
+        }
+      }
+      if (cleanName) {
+        const nameMatch = products.find(
+          (p) => (!excludeId || p.id !== excludeId) && String(p.name || '').trim().toLowerCase() === cleanName
+        );
+        if (nameMatch) {
+          return { type: 'name', product: nameMatch };
+        }
+      }
+      return null;
+    },
+    [products]
+  );
+
   const addProduct = (productData) => {
     if (!hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT)) return null;
+    const cleanBarcode = String(productData.barcode || '').trim();
+    if (cleanBarcode) {
+      const dup = findDuplicateProduct({ barcode: cleanBarcode });
+      if (dup && (dup.type === 'barcode' || dup.type === 'unit_barcode')) {
+        return { ...dup.product, _duplicate: true, _duplicateType: dup.type };
+      }
+    }
     const newProduct = {
       id: 'prod_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
       active: true,
@@ -683,7 +721,7 @@ function StoreProviderInner({ children, auth }) {
       ...productData,
       baseUnit: productData.baseUnit || productData.unit || 'ชิ้น',
       unit: productData.unit || productData.baseUnit || 'ชิ้น',
-      barcode: String(productData.barcode || '').trim(),
+      barcode: cleanBarcode,
       sellPrice: Number(productData.sellPrice) || 0,
       costPrice: Number(productData.costPrice) || 0,
       stock: Number(productData.stock) || 0,
@@ -1148,6 +1186,7 @@ function StoreProviderInner({ children, auth }) {
         adjustStock,
         updateProductPrice,
         addProduct,
+        findDuplicateProduct,
         addToIncompleteQueue,
         removeFromIncompleteQueue,
         bulkImportProducts,

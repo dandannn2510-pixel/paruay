@@ -18,11 +18,13 @@ import {
   Smartphone,
   Printer,
   Package,
+  ScanBarcode,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useHardwareScanner } from '../hooks/useHardwareScanner';
 import { WeightCalculatorModal } from '../components/WeightCalculatorModal';
 import { CameraScannerModal } from '../components/CameraScannerModal';
+import { FastScanCheckoutModal } from '../components/FastScanCheckoutModal';
 import { RemoteScannerPairModal } from '../components/RemoteScannerPairModal';
 import { UnregisteredItemModal } from '../components/UnregisteredItemModal';
 import { PaymentModal } from '../components/PaymentModal';
@@ -33,7 +35,7 @@ import { QuickPriceModal } from '../components/QuickPriceModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { BulkScanModal } from '../components/BulkScanModal';
 import { getProductPhotoUrl, handleImageFallback } from '../utils/imageUtils';
-import { playErrorBuzz, playClickSound, playCashRegisterChime } from '../utils/sound';
+import { playErrorBuzz, playClickSound, playCashRegisterChime, unlockAudio } from '../utils/sound';
 import { bahtToSatang, formatSatang, formatStockBreakdown } from '../utils/money';
 import {
   getOrCreatePairCode,
@@ -48,6 +50,8 @@ export function PosView({ onOpenMenu }) {
     cart,
     parkedBills,
     incompleteQueue,
+    settings,
+    setSettings,
     addToCart,
     updateCartItemQty,
     removeFromCart,
@@ -57,6 +61,8 @@ export function PosView({ onOpenMenu }) {
     addProduct,
   } = useStore();
 
+  const stockTrackingOn = settings.stockTrackingEnabled !== false;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [quickFilter, setQuickFilter] = useState('all'); // 'all' | 'bestseller'
@@ -64,6 +70,7 @@ export function PosView({ onOpenMenu }) {
 
   // Modals
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [isFastScanOpen, setIsFastScanOpen] = useState(false);
   const [isWeightModalOpen, setIsWeightModalOpen] = useState(false);
   const [selectedWeightProduct, setSelectedWeightProduct] = useState(null);
   const [isUnregisteredModalOpen, setIsUnregisteredModalOpen] = useState(false);
@@ -289,7 +296,29 @@ export function PosView({ onOpenMenu }) {
               )}
             </div>
 
-            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsCameraOpen(true)} title="เปิดกล้องสแกนบาร์โค้ด">
+            <button
+              type="button"
+              className="btn btn-primary btn-pos-tool"
+              onClick={() => {
+                unlockAudio();
+                playClickSound();
+                setIsFastScanOpen(true);
+              }}
+              title="โหมดสแกนคิดเงินเร็ว (สแกน -> ตรวจบิล -> รับเงิน)"
+            >
+              <ScanBarcode size={18} />
+              <span className="btn-text-responsive">สแกนคิดเงินเร็ว</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-pos-tool"
+              onClick={() => {
+                unlockAudio();
+                setIsCameraOpen(true);
+              }}
+              title="เปิดกล้องสแกนบาร์โค้ด"
+            >
               <Camera size={18} />
               <span className="btn-text-responsive">สแกน</span>
             </button>
@@ -304,7 +333,7 @@ export function PosView({ onOpenMenu }) {
               <span className="btn-text-responsive">{remoteClientStatus.connected ? 'เชื่อมแล้ว' : 'ต่อมือถือ'}</span>
             </button>
 
-            <button type="button" className="btn btn-primary btn-pos-tool" onClick={() => setIsEasyAddOpen(true)} title="เพิ่มสินค้าใหม่">
+            <button type="button" className="btn btn-secondary btn-pos-tool" onClick={() => setIsEasyAddOpen(true)} title="เพิ่มสินค้าใหม่">
               <Plus size={18} />
               <span className="btn-text-responsive">เพิ่มสินค้า</span>
             </button>
@@ -361,6 +390,20 @@ export function PosView({ onOpenMenu }) {
               {cat.name}
             </button>
           ))}
+          <button
+            type="button"
+            className={`pos-mode-pill ${!stockTrackingOn ? 'is-pos-only' : ''}`}
+            onClick={() => {
+              playClickSound();
+              setSettings((prev) => ({
+                ...prev,
+                stockTrackingEnabled: prev.stockTrackingEnabled === false ? true : false,
+              }));
+            }}
+            title="สลับระหว่างโหมดคุมสต็อก กับ โหมดคิดเงินอย่างเดียว (ไม่นับชิ้น)"
+          >
+            <span>{stockTrackingOn ? 'โหมด: คุมสต็อก' : 'โหมด: คิดเงินอย่างเดียว (ไม่คุมสต็อก)'}</span>
+          </button>
         </div>
 
         {/* Product Grid */}
@@ -386,8 +429,8 @@ export function PosView({ onOpenMenu }) {
             <div className="product-cards-grid">
               {filteredProducts.map((p) => {
                 const isFresh = p.isWeighted || p.type === 'fresh' || p.type === 'raw_bulk';
-                const isLowStock = Number(p.stock) <= Number(p.minStockAlert || 5);
-                const isOutOfStock = Number(p.stock) <= 0;
+                const isLowStock = stockTrackingOn && Number(p.stock) <= Number(p.minStockAlert || 5);
+                const isOutOfStock = stockTrackingOn && Number(p.stock) <= 0;
                 const firstPack = Array.isArray(p.units) && p.units.length > 0 ? p.units[0] : null;
 
                 return (
@@ -438,7 +481,7 @@ export function PosView({ onOpenMenu }) {
                         </button>
                       </div>
 
-                      {(() => {
+                      {stockTrackingOn && (() => {
                         const sb = formatStockBreakdown(
                           p.stock,
                           p.baseUnit || p.unit,
@@ -486,7 +529,7 @@ export function PosView({ onOpenMenu }) {
               <h3>รายการในบิล ({cart.length} รายการ)</h3>
               {cart.length > 0 && (
                 <span className="block text-xs text-muted tabular-nums">
-                  {cartTotalUnits} หน่วยขาย{cartTotalBaseStock > 0 ? ` · ตัดสต็อก ${cartTotalBaseStock} หน่วย` : ''}
+                  {cartTotalUnits} หน่วยขาย{stockTrackingOn && cartTotalBaseStock > 0 ? ` · ตัดสต็อก ${cartTotalBaseStock} หน่วย` : ''}
                 </span>
               )}
             </div>
@@ -537,7 +580,7 @@ export function PosView({ onOpenMenu }) {
                     </div>
                     <div className="cart-item-price-unit text-muted tabular-nums">
                       @{Number(item.sellPrice || 0).toFixed(2)} ฿/{item.unit}
-                      {item.conversionRate > 1 && ` (ตัดสต็อก ${item.qtyBaseDeducted} ${item.baseUnit})`}
+                      {stockTrackingOn && item.conversionRate > 1 && ` (ตัดสต็อก ${item.qtyBaseDeducted} ${item.baseUnit})`}
                     </div>
                   </div>
 
@@ -607,6 +650,11 @@ export function PosView({ onOpenMenu }) {
         onConfirm={(payload) => addToCart(payload.product, { weightInKg: payload.weightInKg, priceTarget: payload.priceTarget })}
       />
       <CameraScannerModal isOpen={isCameraOpen} onClose={() => setIsCameraOpen(false)} onDetected={handleBarcodeScanned} />
+      <FastScanCheckoutModal
+        isOpen={isFastScanOpen}
+        onClose={() => setIsFastScanOpen(false)}
+        onProceedToPayment={() => setIsPaymentModalOpen(true)}
+      />
       <UnregisteredItemModal
         isOpen={isUnregisteredModalOpen}
         barcode={unregisteredBarcode}

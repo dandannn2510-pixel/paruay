@@ -73,6 +73,7 @@ export function SettingsView() {
   const [newPinInput, setNewPinInput] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled ?? true);
   const [allowNegativeStock, setAllowNegativeStock] = useState(settings.allowNegativeStock !== false);
+  const [stockTrackingEnabled, setStockTrackingEnabled] = useState(settings.stockTrackingEnabled !== false);
 
   // Gemini AI key (opt-in only, never hardcoded)
   const [geminiKey, setGeminiKey] = useState(() => getActiveGeminiApiKey());
@@ -129,6 +130,7 @@ export function SettingsView() {
       permanentQrImage,
       soundEnabled,
       allowNegativeStock,
+      stockTrackingEnabled,
     }));
     if (activeStore && !isDemoMode) {
       updateStoreMeta(activeStore.id, {
@@ -361,10 +363,20 @@ export function SettingsView() {
             <Volume2 size={16} />
             <span>เปิดเสียงปี๊บสแกนและเสียงเก็บเงิน</span>
           </label>
-          <label className="flex items-center gap-2 text-sm cursor-pointer">
-            <input type="checkbox" checked={allowNegativeStock} onChange={(e) => setAllowNegativeStock(e.target.checked)} />
-            <span>อนุญาตให้ขายได้แม้สต็อกเป็น 0 (แสดงคำเตือนแต่ไม่ขัดขวางการขาย)</span>
+          <label className="flex items-center gap-2 text-sm mb-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={!stockTrackingEnabled}
+              onChange={(e) => setStockTrackingEnabled(!e.target.checked)}
+            />
+            <span><strong>โหมดคิดเงินอย่างเดียว (ไม่คุมสต็อก)</strong> — ไม่ต้องกรอกจำนวนคงเหลือ และไม่แสดงเตือนของหมด</span>
           </label>
+          {stockTrackingEnabled && (
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input type="checkbox" checked={allowNegativeStock} onChange={(e) => setAllowNegativeStock(e.target.checked)} />
+              <span>อนุญาตให้ขายได้แม้สต็อกเป็น 0 (แสดงคำเตือนแต่ไม่ขัดขวางการขาย)</span>
+            </label>
+          )}
         </div>
 
         {/* 4. Optional Gemini AI Vision Key */}

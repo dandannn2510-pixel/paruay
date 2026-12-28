@@ -13,7 +13,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { scanBarcodeFromImageFile, getBrowserBarcodeReader } from '../utils/barcodeScanner';
-import { playScanBeep, playClickSound, playErrorBuzz } from '../utils/sound';
+import { playScanBeep, playClickSound, playErrorBuzz, unlockAudio } from '../utils/sound';
 
 export function CameraScannerModal(props) {
   if (!props.isOpen) return null;
@@ -33,6 +33,8 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
   const [status, setStatus] = useState('starting'); // 'starting' | 'scanning' | 'error'
   const [errorMsg, setErrorMsg] = useState('');
   const [lastCode, setLastCode] = useState(null);
+  const [scanFlash, setScanFlash] = useState(false);
+  const [cooldownBlocked, setCooldownBlocked] = useState(false);
   const [continuousMode, setContinuousMode] = useState(true);
   const [manualCode, setManualCode] = useState('');
   const [cameras, setCameras] = useState([]);
@@ -151,26 +153,45 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
   }, []);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // Scan Loop (throttled ~80ms to keep mobile cool)
+  // Scan Loop with Smart Differentiated Cooldown (prevents double-scan when holding item!)
+  //   - Same barcode held in front of lens: blocked for 2,800ms
+  //   - Different barcode: allowed after just 450ms for fast multi-item checkout
   // ──────────────────────────────────────────────────────────────────────────
   const handleDetected = useCallback(
     (code) => {
       const now = Date.now();
-      if (code === lastScannedRef.current.code && now - lastScannedRef.current.time < 1500) return;
-      lastScannedRef.current = { code, time: now };
+      const elapsed = now - lastScannedRef.current.time;
+      const isSameCode = code === lastScannedRef.current.code;
 
+      if (isSameCode && elapsed < 2800) {
+        setCooldownBlocked(true);
+        return;
+      }
+      if (!isSameCode && elapsed < 450) {
+        return;
+      }
+
+      lastScannedRef.current = { code, time: now };
+      setCooldownBlocked(false);
+
+      unlockAudio();
       playScanBeep();
       if (navigator.vibrate) {
-        try { navigator.vibrate([60]); } catch { /* ignore */ }
+        try { navigator.vibrate([90]); } catch { /* ignore */ }
       }
 
       setLastCode(code);
+      setScanFlash(true);
+      setTimeout(() => {
+        if (isMountedRef.current) setScanFlash(false);
+      }, 260);
+
       onDetected(code);
 
       if (!continuousModeRef.current) {
         setTimeout(() => {
           if (isMountedRef.current) onClose();
-        }, 400);
+        }, 420);
       }
     },
     [onDetected, onClose]
@@ -580,12 +601,16 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
                 </div>
               )}
 
+              {/* Bright Green Full-Frame Flash on Successful Scan */}
+              {scanFlash && <div className="scan-success-flash" aria-hidden="true" />}
+
               {/* Scanned Feedback Toast */}
               {lastCode && (
                 <div className="scanned-feedback-toast animate-slide-up">
                   <CheckCircle2 size={18} className="text-success" />
                   <span>
-                    ยิงติด: <strong className="font-mono">{lastCode}</strong>
+                    สแกนติดแล้ว: <strong className="font-mono">{lastCode}</strong>
+                    {cooldownBlocked ? ' (กันนับซ้ำอัตโนมัติ)' : ''}
                   </span>
                 </div>
               )}
@@ -645,7 +670,7 @@ function CameraScannerModalInner({ isOpen, onClose, onDetected }) {
             onClick={() => fileInputRef.current?.click()}
           >
             <ImageIcon size={15} />
-            <span>📸 ถ่ายรูปสแกน</span>
+            <span>ถ่ายรูปสแกน</span>
           </button>
         </div>
 
