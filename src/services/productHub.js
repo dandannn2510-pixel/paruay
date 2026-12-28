@@ -205,9 +205,12 @@ export async function lookupBarcodeWaterfall(rawBarcode, storeProducts = [], opt
     return { found: false, source: 'none', validation, error: 'กรุณาระบุรหัสบาร์โค้ด' };
   }
 
-  // Step 1: Store Products (check primary barcode AND pack/unit barcodes!)
+  // Step 1: Store Products (check primary barcode, multi-scent aliasBarcodes, AND pack/unit barcodes!)
   for (const prod of storeProducts) {
-    if (String(prod.barcode || '').trim() === barcode) {
+    if (
+      String(prod.barcode || '').trim() === barcode ||
+      (Array.isArray(prod.aliasBarcodes) && prod.aliasBarcodes.some((b) => String(b || '').trim() === barcode))
+    ) {
       recordLookupMetric(true);
       return {
         found: true,

@@ -115,7 +115,10 @@ export function PosView({ onOpenMenu }) {
 
       for (const p of products) {
         if (p.active === false) continue;
-        if (String(p.barcode || '').trim() === cleanCode) {
+        if (
+          String(p.barcode || '').trim() === cleanCode ||
+          (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').trim() === cleanCode))
+        ) {
           if (p.isWeighted || p.type === 'fresh' || p.type === 'raw_bulk') {
             setSelectedWeightProduct(p);
             setIsWeightModalOpen(true);
@@ -217,6 +220,7 @@ export function PosView({ onOpenMenu }) {
       !q ||
       p.name.toLowerCase().includes(q) ||
       (p.barcode && String(p.barcode).toLowerCase().includes(q)) ||
+      (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').toLowerCase().includes(q))) ||
       (Array.isArray(p.units) && p.units.some((u) => String(u.barcode || '').toLowerCase().includes(q)));
     return matchesCategory && matchesQuick && matchesSearch;
   });

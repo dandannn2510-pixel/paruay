@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { AlertCircle, ShoppingBag, PlusCircle, X, Check, Loader2, Mic, MicOff } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { AlertCircle, ShoppingBag, PlusCircle, X, Check, Loader2, Mic, MicOff, Link2, Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { lookupBarcodeWaterfall } from '../services/productHub';
+import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
 import { FALLBACK_IMAGE_BY_CATEGORY } from '../data/productPresets';
-import { playClickSound } from '../utils/sound';
+import { formatBaht } from '../utils/money';
+import { playClickSound, playScanBeep } from '../utils/sound';
 import { isVoiceInputSupported, startThaiVoiceInput } from '../utils/voiceInput';
 
 const QUICK_PRICES = [5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 50, 60];
@@ -14,11 +16,14 @@ export function UnregisteredItemModal(props) {
 }
 
 function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterNew }) {
-  const { categories, products, settings, findDuplicateProduct } = useStore();
+  const { categories, products, settings, findDuplicateProduct, linkBarcodeToProduct, addToCart } = useStore();
   const stockTrackingOn = settings.stockTrackingEnabled !== false;
 
-  // Default to 'register' so shops can "ขายไปเพิ่มไปใน 3 วินาที" without losing the product!
-  const [activeTab, setActiveTab] = useState('register'); // 'register' | 'temp'
+  // 'register' | 'link' (ผูกหลายกลิ่น/รสเข้าสินค้าเดิม) | 'temp'
+  const [activeTab, setActiveTab] = useState('register');
+  const [linkSearch, setLinkSearch] = useState('');
+  const [aiReading, setAiReading] = useState(false);
+  const aiPhotoRef = useRef(null);
 
   // Fields for Quick Temp Sale
   const [tempName, setTempName] = useState(`สินค้านอกคลัง [${barcode || 'ชั่วคราว'}]`);
@@ -133,6 +138,57 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
     });
   };
 
+  const handleAiPhotoRead = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAiReading(true);
+    setLookupHint(
+      getActiveGeminiApiKey()
+        ? 'AI Gemini กำลังอ่านชื่อสินค้าจากรูป...'
+        : 'กำลังอ่านชื่อจากฉลากด้วย OCR ออฟไลน์...'
+    );
+    try {
+      const res = await analyzeProductWithAI(file);
+      if (res?.name && !res.name.includes('โปรดระบุชื่อ')) {
+        setRegName(res.name);
+        if (res.categoryId) setRegCategory(res.categoryId);
+        if (res.unit) setRegUnit(res.unit);
+        setLookupHint(
+          res.aiEngine === 'gemini'
+            ? 'AI Gemini อ่านชื่อสินค้าให้แล้ว — แตะราคาขายด้านบนได้เลย!'
+            : 'อ่านชื่อจากฉลากด้วย OCR แล้ว (ใส่ Gemini API Key ในตั้งค่าร้านเพื่อความแม่นยำสูงสุด)'
+        );
+      } else {
+        setLookupHint('อ่านชื่อจากภาพไม่ชัด สามารถแตะราคาขายได้เลย');
+      }
+    } catch {
+      setLookupHint('อ่านรูปไม่สำเร็จ แตะราคาขายได้เลย');
+    } finally {
+      setAiReading(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleLinkExisting = (prod) => {
+    const res = linkBarcodeToProduct(prod.id, barcode);
+    if (!res.success) {
+      alert(res.error || 'ผูกบาร์โค้ดไม่สำเร็จ');
+      return;
+    }
+    addToCart(res.product || prod, { quantity: 1 });
+    playScanBeep();
+    onClose();
+  };
+
+  const linkableProducts = products
+    .filter((p) => p.active !== false && !p.isWeighted)
+    .filter((p) => {
+      const q = linkSearch.trim().toLowerCase();
+      if (!q) return true;
+      return p.name.toLowerCase().includes(q) || String(p.sellPrice).includes(q);
+    })
+    .slice(0, 15);
+
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-content unregistered-modal animate-scale-up" onClick={(e) => e.stopPropagation()}>
@@ -170,8 +226,19 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
               setActiveTab('register');
             }}
           >
-            <PlusCircle size={18} />
-            <span>1. บันทึกและลงบิลทันที (ครั้งหน้ายิงติดเลย)</span>
+            <PlusCircle size={17} />
+            <span>1. บันทึกใหม่ (1 แตะ)</span>
+          </button>
+          <button
+            type="button"
+            className={`mode-btn ${activeTab === 'link' ? 'active' : ''}`}
+            onClick={() => {
+              playClickSound();
+              setActiveTab('link');
+            }}
+          >
+            <Link2 size={17} />
+            <span>2. ผูกสินค้าเดิม (หลายกลิ่น/รส)</span>
           </button>
           <button
             type="button"
@@ -181,10 +248,55 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
               setActiveTab('temp');
             }}
           >
-            <ShoppingBag size={18} />
-            <span>2. ขายชั่วคราว (ไม่บันทึกชื่อสินค้า)</span>
+            <ShoppingBag size={17} />
+            <span>3. ขายชั่วคราว</span>
           </button>
         </div>
+
+        {/* Tab 2: Link to Existing Product (Multi-Scent / Multi-Flavor Same Price) */}
+        {activeTab === 'link' && (
+          <div className="modal-form-body">
+            <p className="helper-text text-muted">
+              เหมาะกับน้ำยาปรับผ้านุ่มหลายกลิ่น หรือขนมหลายรสที่ราคาเท่ากัน — ผูกบาร์โค้ดนี้เข้ากับสินค้าเดิมได้เลย ไม่ต้องสร้างสินค้าซ้ำ!
+            </p>
+            <input
+              type="text"
+              className="form-control mb-3"
+              placeholder="ค้นหาชื่อสินค้าเดิม หรือราคา เช่น น้ำยาปรับผ้านุ่ม, 20..."
+              value={linkSearch}
+              onChange={(e) => setLinkSearch(e.target.value)}
+              autoFocus
+            />
+            <div className="flex flex-col gap-2 mb-3" style={{ maxHeight: 240, overflowY: 'auto' }}>
+              {linkableProducts.length === 0 ? (
+                <p className="text-sm text-muted text-center py-4">ไม่พบสินค้าเดิมที่ตรงกัน</p>
+              ) : (
+                linkableProducts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="fast-scan-row"
+                    style={{ cursor: 'pointer', textAlign: 'left', width: '100%' }}
+                    onClick={() => handleLinkExisting(p)}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <strong className="block text-sm truncate">{p.name}</strong>
+                      <span className="text-xs text-muted">
+                        ราคา {formatBaht(p.sellPrice)} · ผูกอยู่ {(p.aliasBarcodes?.length || 0) + 1} บาร์โค้ด
+                      </span>
+                    </div>
+                    <span className="btn btn-primary btn-sm">ผูก + ลงบิล</span>
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary w-full" onClick={onClose}>
+                ปิด
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Tab 1: 3-Second Register & Sell */}
         {activeTab === 'register' && (
@@ -267,15 +379,32 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
             </div>
 
             <div className="form-group">
-              <label className="form-label">ชื่อสินค้า (ไม่บังคับ — เว้นว่างได้ หรือกดพูด):</label>
-              <div className="flex gap-2">
+              <label className="form-label">ชื่อสินค้า (ไม่บังคับ — ถ่ายรูปให้ AI อ่าน หรือกดพูดได้เลย):</label>
+              <input
+                ref={aiPhotoRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style={{ display: 'none' }}
+                onChange={handleAiPhotoRead}
+              />
+              <div className="flex gap-2 flex-wrap">
                 <input
                   type="text"
                   className="form-control flex-1"
                   value={regName}
                   onChange={(e) => setRegName(e.target.value)}
-                  placeholder="เว้นว่างได้ ระบบตั้งชื่อตามราคาให้ก่อน แล้วค่อยแก้ทีหลัง"
+                  placeholder="เว้นว่างได้ ระบบตั้งชื่อตามราคาให้ก่อน"
                 />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={aiReading}
+                  onClick={() => aiPhotoRef.current?.click()}
+                >
+                  <Sparkles size={14} />
+                  <span>{aiReading ? 'กำลังอ่าน...' : 'AI อ่านรูป'}</span>
+                </button>
                 {voiceSupported && (
                   <button
                     type="button"

@@ -686,6 +686,9 @@ function StoreProviderInner({ children, auth }) {
           if (String(p.barcode || '').trim() === cleanBarcode) {
             return { type: 'barcode', product: p };
           }
+          if (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').trim() === cleanBarcode)) {
+            return { type: 'alias_barcode', product: p };
+          }
           if (Array.isArray(p.units) && p.units.some((u) => String(u.barcode || '').trim() === cleanBarcode)) {
             return { type: 'unit_barcode', product: p };
           }
@@ -709,7 +712,7 @@ function StoreProviderInner({ children, auth }) {
     const cleanBarcode = String(productData.barcode || '').trim();
     if (cleanBarcode) {
       const dup = findDuplicateProduct({ barcode: cleanBarcode });
-      if (dup && (dup.type === 'barcode' || dup.type === 'unit_barcode')) {
+      if (dup && (dup.type === 'barcode' || dup.type === 'alias_barcode' || dup.type === 'unit_barcode')) {
         return { ...dup.product, _duplicate: true, _duplicateType: dup.type };
       }
     }
@@ -718,6 +721,7 @@ function StoreProviderInner({ children, auth }) {
       active: true,
       publishOnline: false,
       units: [],
+      aliasBarcodes: [],
       ...productData,
       baseUnit: productData.baseUnit || productData.unit || 'ชิ้น',
       unit: productData.unit || productData.baseUnit || 'ชิ้น',
@@ -732,6 +736,46 @@ function StoreProviderInner({ children, auth }) {
       upsertCloudStoreProduct(storeId, newProduct).catch(() => {});
     }
     return newProduct;
+  };
+
+  /**
+   * Link an extra barcode (e.g. different scent/flavor at the SAME price) to an existing store product.
+   * Example: 15 scents of fabric softener all share 1 product record with 15 barcodes!
+   */
+  const linkBarcodeToProduct = (productId, rawBarcode) => {
+    if (!hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT)) {
+      return { success: false, error: 'ไม่มีสิทธิ์แก้ไขสินค้า' };
+    }
+    const cleanBarcode = String(rawBarcode || '').trim();
+    if (!cleanBarcode) return { success: false, error: 'ไม่มีรหัสบาร์โค้ด' };
+
+    const dup = findDuplicateProduct({ barcode: cleanBarcode });
+    if (dup && dup.product.id !== productId) {
+      return {
+        success: false,
+        duplicate: true,
+        error: `บาร์โค้ดนี้ผูกอยู่กับ "${dup.product.name}" แล้ว`,
+      };
+    }
+
+    let linkedProduct = null;
+    setProducts((prev) =>
+      prev.map((p) => {
+        if (p.id !== productId) return p;
+        const existing = Array.isArray(p.aliasBarcodes) ? p.aliasBarcodes : [];
+        const nextAliases =
+          String(p.barcode || '').trim() === cleanBarcode || existing.includes(cleanBarcode)
+            ? existing
+            : [...existing, cleanBarcode];
+        linkedProduct = { ...p, aliasBarcodes: nextAliases };
+        return linkedProduct;
+      })
+    );
+
+    if (!linkedProduct) {
+      linkedProduct = products.find((p) => p.id === productId) || null;
+    }
+    return { success: Boolean(linkedProduct), product: linkedProduct };
   };
 
   // ---------- INCOMPLETE PRODUCT QUEUE (FOR BULK SCAN MODE) ----------
@@ -1187,6 +1231,7 @@ function StoreProviderInner({ children, auth }) {
         updateProductPrice,
         addProduct,
         findDuplicateProduct,
+        linkBarcodeToProduct,
         addToIncompleteQueue,
         removeFromIncompleteQueue,
         bulkImportProducts,

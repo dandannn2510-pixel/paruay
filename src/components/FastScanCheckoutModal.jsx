@@ -19,10 +19,13 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Link2,
+  Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { getBrowserBarcodeReader } from '../utils/barcodeScanner';
 import { lookupBarcodeWaterfall } from '../services/productHub';
+import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
 import { bahtToSatang, formatBaht, satangToBaht } from '../utils/money';
 import { playScanBeep, playErrorBuzz, playClickSound, unlockAudio } from '../utils/sound';
 import { isVoiceInputSupported, startThaiVoiceInput } from '../utils/voiceInput';
@@ -48,6 +51,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
     removeFromCart,
     addProduct,
     findDuplicateProduct,
+    linkBarcodeToProduct,
   } = useStore();
 
   const stockTrackingOn = settings.stockTrackingEnabled !== false;
@@ -90,6 +94,10 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
   const [quickAddImage, setQuickAddImage] = useState('');
   const [quickAddSourceNote, setQuickAddSourceNote] = useState('');
   const [quickAddLoading, setQuickAddLoading] = useState(false);
+  const [quickAddMode, setQuickAddMode] = useState('new'); // 'new' | 'link' (ผูกหลายกลิ่น/รสเข้าสินค้าเดิม!)
+  const [linkSearch, setLinkSearch] = useState('');
+  const [aiReadingPhoto, setAiReadingPhoto] = useState(false);
+  const aiPhotoInputRef = useRef(null);
   const [isListeningVoice, setIsListeningVoice] = useState(false);
   const voiceSupported = isVoiceInputSupported();
 
@@ -195,12 +203,15 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
 
       lastScannedRef.current = { code, time: now };
 
-      // 1. Check store products (primary barcode + unit/pack barcodes)
+      // 1. Check store products (primary barcode, multi-scent aliasBarcodes, AND unit/pack barcodes)
       let matchedProd = null;
       let matchedUnit = null;
       for (const p of products) {
         if (p.active === false) continue;
-        if (String(p.barcode || '').trim() === code) {
+        if (
+          String(p.barcode || '').trim() === code ||
+          (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.some((b) => String(b || '').trim() === code))
+        ) {
           matchedProd = p;
           break;
         }
@@ -449,6 +460,70 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
     });
   };
 
+  const handleAiPhotoRead = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAiReadingPhoto(true);
+    setQuickAddSourceNote(
+      getActiveGeminiApiKey()
+        ? 'AI Gemini กำลังอ่านชื่อสินค้าจากรูป...'
+        : 'กำลังอ่านชื่อสินค้าจากรูปด้วย OCR ออฟไลน์...'
+    );
+    try {
+      const res = await analyzeProductWithAI(file);
+      if (!isMountedRef.current) return;
+      if (res?.name && !res.name.includes('โปรดระบุชื่อ')) {
+        setQuickAddName(res.name);
+        setQuickAddSourceNote(
+          res.aiEngine === 'gemini'
+            ? 'AI Gemini อ่านชื่อสินค้าให้แล้ว — แตะราคาขายด้านบนได้เลย!'
+            : 'อ่านชื่อจากฉลากด้วย OCR แล้ว (ใส่ Gemini API Key ในตั้งค่าร้านเพื่อความแม่นยำสูงสุด)'
+        );
+      } else {
+        setQuickAddSourceNote('อ่านชื่อจากภาพไม่ชัดเจน พิมพ์สั้นๆ หรือกดปุ่มราคาได้เลย');
+      }
+    } catch {
+      if (isMountedRef.current) setQuickAddSourceNote('อ่านรูปไม่สำเร็จ แตะราคาขายได้เลย');
+    } finally {
+      if (isMountedRef.current) setAiReadingPhoto(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleLinkToExisting = (targetProd) => {
+    const res = linkBarcodeToProduct(targetProd.id, quickAddBarcode);
+    if (!res.success) {
+      setFeedbackBanner({
+        type: 'warn',
+        title: res.error || 'ผูกบาร์โค้ดไม่สำเร็จ',
+        subtitle: 'ลองเลือกรายการอื่น',
+      });
+      return;
+    }
+    const prodToAdd = res.product || targetProd;
+    addToCart(prodToAdd, { quantity: 1 });
+    if (soundOnRef.current) playScanBeep();
+    const aliasCount = (prodToAdd.aliasBarcodes?.length || 0) + 1;
+    setFeedbackBanner({
+      type: 'ok',
+      title: `ผูกเข้ากับ "${prodToAdd.name}" + ลงบิลแล้ว!`,
+      subtitle: `ราคา ${formatBaht(prodToAdd.sellPrice)} · สินค้านี้รองรับ ${aliasCount} บาร์โค้ด (หลายกลิ่น/รส)`,
+    });
+    setQuickAddBarcode('');
+    setQuickAddMode('new');
+    setLinkSearch('');
+    lastScannedRef.current = { code: quickAddBarcode, time: Date.now() };
+  };
+
+  const linkableProducts = products
+    .filter((p) => p.active !== false && !p.isWeighted)
+    .filter((p) => {
+      const q = linkSearch.trim().toLowerCase();
+      if (!q) return true;
+      return p.name.toLowerCase().includes(q) || String(p.sellPrice).includes(q);
+    })
+    .slice(0, 12);
+
   const handleManualSubmit = (e) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
@@ -618,119 +693,205 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
               </div>
             )}
 
-            {/* 1-Second Price-Only Just-In-Time Quick Add (auto-pauses camera while tapping price!) */}
+            {/* 1-Second Price-Only OR Link Multi-Scent Variant OR AI Photo Read */}
             {quickAddBarcode ? (
-              <form onSubmit={handleQuickAddSave} className="fast-scan-quickadd">
-                <div className="flex items-center justify-between mb-1">
-                  <strong className="text-sm">ใส่แค่ราคาขายก็บันทึกได้ทันที!</strong>
+              <div className="fast-scan-quickadd">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      className={`btn btn-xs ${quickAddMode === 'new' ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => setQuickAddMode('new')}
+                    >
+                      เพิ่มสินค้าใหม่ (1 แตะ)
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-xs ${quickAddMode === 'link' ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => setQuickAddMode('link')}
+                    >
+                      <Link2 size={13} />
+                      <span>ผูกสินค้าเดิม (หลายกลิ่น/รส)</span>
+                    </button>
+                  </div>
                   <span className="font-mono text-xs text-muted">{quickAddBarcode}</span>
                 </div>
-                {quickAddLoading ? (
-                  <div className="flex items-center gap-2 text-xs text-muted mb-2">
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>กำลังค้นชื่ออัตโนมัติ... (แตะราคาด้านล่างได้เลยไม่ต้องรอ)</span>
-                  </div>
-                ) : quickAddSourceNote ? (
-                  <p className="text-xs text-muted mb-2">{quickAddSourceNote}</p>
-                ) : null}
 
-                {/* 1-Tap Quick Price Chips (Tap once -> Instant Save & Scan Next!) */}
-                <div className="quick-price-chips mb-2">
-                  {QUICK_PRICES.map((pr) => (
+                {quickAddMode === 'link' ? (
+                  <div>
+                    <p className="text-xs text-muted mb-2">
+                      เช่น น้ำยาปรับผ้านุ่มหลายกลิ่น / ขนมหลายรส ที่ราคาเท่ากัน — ผูกบาร์โค้ดนี้เข้ากับสินค้าเดิมได้เลย ไม่ต้องสร้างซ้ำ!
+                    </p>
+                    <input
+                      type="text"
+                      className="form-control form-control-sm mb-2"
+                      placeholder="ค้นหาชื่อสินค้าเดิม หรือราคา เช่น น้ำยาปรับผ้านุ่ม, 20..."
+                      value={linkSearch}
+                      onChange={(e) => setLinkSearch(e.target.value)}
+                      autoFocus
+                    />
+                    <div className="flex flex-col gap-1 mb-2" style={{ maxHeight: 160, overflowY: 'auto' }}>
+                      {linkableProducts.length === 0 ? (
+                        <p className="text-xs text-muted text-center py-2">ยังไม่มีสินค้าเดิมในร้าน กดแท็บ "เพิ่มสินค้าใหม่" ได้เลย</p>
+                      ) : (
+                        linkableProducts.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="fast-scan-row"
+                            style={{ cursor: 'pointer', textAlign: 'left', width: '100%' }}
+                            onClick={() => handleLinkToExisting(p)}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <strong className="block text-xs truncate">{p.name}</strong>
+                              <span className="text-xs text-muted">
+                                {formatBaht(p.sellPrice)} · ผูกอยู่ {(p.aliasBarcodes?.length || 0) + 1} บาร์โค้ด
+                              </span>
+                            </div>
+                            <span className="btn btn-primary btn-xs">ผูก + ลงบิล</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
                     <button
-                      key={pr}
                       type="button"
-                      className={`quick-price-chip ${Number(quickAddPrice) === pr ? 'active' : ''}`}
+                      className="btn btn-secondary btn-sm w-full"
                       onClick={() => {
-                        playClickSound();
-                        saveQuickAddWithPrice(pr);
+                        setQuickAddBarcode('');
+                        setQuickAddMode('new');
                       }}
                     >
-                      {pr}฿
+                      ข้ามชิ้นนี้
                     </button>
-                  ))}
-                </div>
-
-                {/* Price input first (autoFocus numeric keyboard) */}
-                <div className="form-row mb-2">
-                  <div className="form-group flex-1 mb-0">
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      step="0.25"
-                      min="0.25"
-                      className="form-control highlight-cash font-bold"
-                      placeholder="พิมพ์ราคาขาย (บาท) *"
-                      value={quickAddPrice}
-                      onChange={(e) => setQuickAddPrice(e.target.value)}
-                      autoFocus
-                      required
-                    />
                   </div>
-                  {stockTrackingOn && (
-                    <div className="form-group mb-0" style={{ width: 88 }}>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min="0"
-                        className="form-control"
-                        placeholder="สต็อก"
-                        value={quickAddStock}
-                        onChange={(e) => setQuickAddStock(e.target.value)}
-                      />
+                ) : (
+                  <form onSubmit={handleQuickAddSave}>
+                    {quickAddLoading || aiReadingPhoto ? (
+                      <div className="flex items-center gap-2 text-xs text-muted mb-2">
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>{aiReadingPhoto ? quickAddSourceNote : 'กำลังค้นชื่ออัตโนมัติ... (แตะราคาด้านล่างได้เลยไม่ต้องรอ)'}</span>
+                      </div>
+                    ) : quickAddSourceNote ? (
+                      <p className="text-xs text-muted mb-2">{quickAddSourceNote}</p>
+                    ) : null}
+
+                    {/* 1-Tap Quick Price Chips (Tap once -> Instant Save & Scan Next!) */}
+                    <div className="quick-price-chips mb-2">
+                      {QUICK_PRICES.map((pr) => (
+                        <button
+                          key={pr}
+                          type="button"
+                          className={`quick-price-chip ${Number(quickAddPrice) === pr ? 'active' : ''}`}
+                          onClick={() => {
+                            playClickSound();
+                            saveQuickAddWithPrice(pr);
+                          }}
+                        >
+                          {pr}฿
+                        </button>
+                      ))}
                     </div>
-                  )}
-                </div>
 
-                {/* Optional Name + Thai Voice-to-Text + 1-Tap Quick Category Labels */}
-                <div className="flex gap-1 mb-2">
-                  <input
-                    type="text"
-                    className="form-control form-control-sm flex-1"
-                    placeholder="ชื่อสินค้า (เว้นว่างได้ ระบบตั้งชื่อให้อัตโนมัติ)"
-                    value={quickAddName}
-                    onChange={(e) => setQuickAddName(e.target.value)}
-                  />
-                  {voiceSupported && (
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${isListeningVoice ? 'btn-primary' : 'btn-secondary'}`}
-                      onClick={handleVoiceName}
-                      title="กดแล้วพูดชื่อสินค้าเป็นภาษาไทยได้เลย"
-                    >
-                      {isListeningVoice ? <MicOff size={15} /> : <Mic size={15} />}
-                      <span>{isListeningVoice ? 'กำลังฟัง...' : 'พูดชื่อ'}</span>
-                    </button>
-                  )}
-                </div>
+                    {/* Price input first (autoFocus numeric keyboard) */}
+                    <div className="form-row mb-2">
+                      <div className="form-group flex-1 mb-0">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.25"
+                          min="0.25"
+                          className="form-control highlight-cash font-bold"
+                          placeholder="พิมพ์ราคาขาย (บาท) *"
+                          value={quickAddPrice}
+                          onChange={(e) => setQuickAddPrice(e.target.value)}
+                          autoFocus
+                          required
+                        />
+                      </div>
+                      {stockTrackingOn && (
+                        <div className="form-group mb-0" style={{ width: 88 }}>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min="0"
+                            className="form-control"
+                            placeholder="สต็อก"
+                            value={quickAddStock}
+                            onChange={(e) => setQuickAddStock(e.target.value)}
+                          />
+                        </div>
+                      )}
+                    </div>
 
-                <div className="flex flex-wrap gap-1 mb-2">
-                  {QUICK_LABELS.map((lbl) => (
-                    <button
-                      key={lbl}
-                      type="button"
-                      className="quick-label-chip"
-                      onClick={() => setQuickAddName(lbl)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
+                    {/* Optional Name + AI Photo Reader + Thai Voice-to-Text */}
+                    <input
+                      ref={aiPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      style={{ display: 'none' }}
+                      onChange={handleAiPhotoRead}
+                    />
+                    <div className="flex gap-1 mb-2 flex-wrap">
+                      <input
+                        type="text"
+                        className="form-control form-control-sm flex-1"
+                        placeholder="ชื่อสินค้า (เว้นว่างได้)"
+                        value={quickAddName}
+                        onChange={(e) => setQuickAddName(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={aiReadingPhoto}
+                        onClick={() => aiPhotoInputRef.current?.click()}
+                        title="ถ่ายรูปหน้าซอง/ขวดให้ AI อ่านชื่อสินค้าอัตโนมัติ"
+                      >
+                        <Sparkles size={14} />
+                        <span>{aiReadingPhoto ? 'กำลังอ่าน...' : 'AI อ่านรูป'}</span>
+                      </button>
+                      {voiceSupported && (
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isListeningVoice ? 'btn-primary' : 'btn-secondary'}`}
+                          onClick={handleVoiceName}
+                          title="กดแล้วพูดชื่อสินค้าเป็นภาษาไทยได้เลย"
+                        >
+                          {isListeningVoice ? <MicOff size={14} /> : <Mic size={14} />}
+                          <span>{isListeningVoice ? 'ฟังอยู่...' : 'พูดชื่อ'}</span>
+                        </button>
+                      )}
+                    </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setQuickAddBarcode('')}
-                  >
-                    ข้าม
-                  </button>
-                  <button type="submit" className="btn btn-primary btn-sm flex-1" disabled={!quickAddPrice}>
-                    <CheckCircle2 size={15} />
-                    <span>บันทึก + ลงบิล + สแกนต่อ</span>
-                  </button>
-                </div>
-              </form>
+                    <div className="flex flex-wrap gap-1 mb-2">
+                      {QUICK_LABELS.map((lbl) => (
+                        <button
+                          key={lbl}
+                          type="button"
+                          className="quick-label-chip"
+                          onClick={() => setQuickAddName(lbl)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setQuickAddBarcode('')}
+                      >
+                        ข้าม
+                      </button>
+                      <button type="submit" className="btn btn-primary btn-sm flex-1" disabled={!quickAddPrice}>
+                        <CheckCircle2 size={15} />
+                        <span>บันทึก + ลงบิล + สแกนต่อ</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
             ) : (
               /* Manual / USB Gun quick bar */
               <form onSubmit={handleManualSubmit} className="flex gap-2 px-4 pt-2">
