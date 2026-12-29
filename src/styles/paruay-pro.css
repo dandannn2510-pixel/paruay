@@ -1691,50 +1691,6 @@ input.big-number-input:not(.big-input-wrapper input) {
   gap: 0.6rem;
 }
 
-/* Floating Feedback Button (never overlaps POS checkout / mobile cart!) */
-.floating-feedback-btn {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 80;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: 44px;
-  padding: 0.5rem 0.95rem;
-  border-radius: 9999px;
-  border: 1px solid #E5E7EB;
-  background: #171717;
-  color: #FFFFFF;
-  font-family: var(--font-thai);
-  font-size: 0.86rem;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
-  transition: background 150ms ease, transform 150ms ease;
-}
-.floating-feedback-btn:hover {
-  background: var(--brand-red);
-  border-color: var(--brand-red);
-  transform: translateY(-1px);
-}
-/* Inside POS view, keep clear of the giant checkout button on right */
-.floating-feedback-btn.is-shifted {
-  right: auto;
-  left: 18px;
-  bottom: 18px;
-}
-@media (max-width: 768px) {
-  .floating-feedback-btn.is-compact {
-    bottom: 76px;
-    left: 12px;
-    right: auto;
-    min-height: 38px;
-    padding: 0.35rem 0.75rem;
-    font-size: 0.78rem;
-  }
-}
-
 /* Feedback Page */
 .feedback-page-grid {
   display: grid;

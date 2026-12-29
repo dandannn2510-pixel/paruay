@@ -5,6 +5,29 @@ import {mkdirSync} from 'node:fs';
 mkdirSync('node_modules/.beta-check',{recursive:true});
 await testBrowser(async context=>{
   const page=await context.newPage();
+  let emitSignal, disconnect, holdJoin=false;
+  await page.routeWebSocket(/\/realtime\/v1\/websocket/, ws=>{
+    ws.onMessage(raw=>{
+      const msg=JSON.parse(String(raw));
+      const [join,ref,topic,event,payload]=Array.isArray(msg)? msg : [msg.join_ref,msg.ref,msg.topic,msg.event,msg.payload];
+
+      const send=(event,data)=>ws.send(JSON.stringify(Array.isArray(msg)
+        ? [join,event==='phx_reply'?ref:null,topic,event,data]
+        : {join_ref:join,ref:event==='phx_reply'?ref:null,topic,event,payload:data}));
+      const bindings=payload?.config?.postgres_changes||[];
+      if(event==='phx_join' && bindings[0]?.table==='admin_live_signal'){
+        if(holdJoin) return;
+        disconnect=()=>{holdJoin=true;send('phx_error',{});};
+        assert.equal(bindings[0].event,'UPDATE');
+        emitSignal=(kind='feedback')=>send('postgres_changes',{ids:[11],data:{
+          type:'UPDATE',table:'admin_live_signal',schema:'public',commit_timestamp:new Date().toISOString(),
+          record:{topic:kind,revision:2},old_record:{topic:kind},columns:[{name:'topic',type:'text'},{name:'revision',type:'int8'}],errors:null
+        }});
+      }
+      if(event==='phx_join'||event==='heartbeat'||event==='phx_leave')
+        send('phx_reply',{status:'ok',response:{postgres_changes:bindings.map(b=>({...b,id:11}))}});
+    });
+  });
   const now=new Date().toISOString();
   const user={id:'abca0000-0000-4000-a000-000000000000',email:'admin@example.org',user_metadata:{full_name:'ทดสอบ'},email_confirmed_at:now,created_at:now};
   const ticket={id:'abcd0000-0000-4000-a000-000000000000',created_at:now,updated_at:now,status:'open',subject:'สแกนสินค้าไม่ขึ้น',message:'ทดสอบจากหน้าขาย',ticket_type:'bug',severity:'high',device_info:{view:'pos'}};
@@ -28,7 +51,8 @@ await testBrowser(async context=>{
       const body=request.postDataJSON();
       saved=body.p_status==='in_progress' && body.p_ticket_id===ticket.id && body.p_admin_note==='ตรวจแล้ว';
       ticket.status=body.p_status;
-      overview.openTickets=0;
+      overview.openTickets=1;
+      ticket.updated_at=new Date(Date.now()+1000).toISOString();
       overview.inProgressTickets=1;
     }
     return route.fulfill({status:200,json:responses[key]||[],headers:{'Access-Control-Allow-Origin':'*'}});
@@ -37,18 +61,48 @@ await testBrowser(async context=>{
   await page.locator('#auth-email').fill(user.email);
   await page.locator('#auth-password').fill('example-session');
   await page.locator('form button[type=submit]').click();
+  await page.locator('[data-state=live]').waitFor();
+  await page.locator('.ba-arrival').first().waitFor();
+  await page.waitForTimeout(600);
   await shot(page,'node_modules/.beta-check/17-admin.png','.ba-stats');
   await page.getByRole('button',{name:/ทำงานต่อไม่ได้/}).click();
   await page.locator('.ba-ticket summary').click();
   await page.getByLabel('สถานะเรื่อง').selectOption('in_progress');
   await page.locator('textarea[name=note]').fill('ตรวจแล้ว');
-  await page.getByText('บันทึกการแก้ไข',{exact:true}).click();
+  const second={...ticket,id:'aa111111-1234-4000-a000-123456789abc',subject:'ลองขายแล้วเงินทอนไม่ขึ้น'};
+  responses.admin_beta_inbox={total:2,tickets:[second,ticket]};
+  overview.openTickets=2;
+  emitSignal();
+  await page.getByText(second.subject,{exact:true}).waitFor({timeout:3500});
+  await page.getByText(/มีเรื่องใหม่ 1 เรื่อง/).waitFor();
+  assert.equal(await page.locator('.ba-ticket[open] textarea').inputValue(),'ตรวจแล้ว');
+  assert.equal(await page.locator('.ba-ticket[open] select').inputValue(),'in_progress');
+  await context.setOffline(true);
+  await page.locator('[data-state=offline]').waitFor();
+  await context.setOffline(false);
+  await page.locator('[data-state=live],[data-state=poll]').waitFor();
+  await page.locator('.ba-ticket[open] button[type=submit]').click();
   await page.getByText(/บันทึกเรื่อง #/).waitFor();
   assert.ok(saved);
+  await page.locator('.ba-ticket').first().locator('summary').click();
+  await page.locator('.ba-ticket').first().locator('textarea').fill('ร่างยังอยู่');
+  second.updated_at=new Date(Date.now()+5000).toISOString();
+  emitSignal();
+  await page.locator('.ba-conflict').waitFor();
+  assert.equal(await page.locator('.ba-ticket').first().locator('textarea').inputValue(),'ร่างยังอยู่');
+  assert.ok(await page.locator('.ba-ticket').first().locator('button[type=submit]').isDisabled());
+  console.log('Realtime arrival, preserving edits and concurrent changes passed');
   await page.setViewportSize({width:375,height:812});
   await page.getByText('สถานะระบบ',{exact:true}).click();
   await shot(page,'node_modules/.beta-check/18-admin-mobile.png','.ba-stack');
   await page.getByText('ตั้งค่าไม่ครบ',{exact:true}).waitFor();
   assert.ok(await page.locator('.beta-admin').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  disconnect();
+  await page.locator('[data-state=poll]').waitFor({timeout:3500});
+  // Let the immediate refresh finish, then change data without sending a signal.
+  await page.waitForTimeout(1100);
+  overview.totalProducts=26;
+  await page.getByText('26 รายการ',{exact:true}).waitFor({timeout:10000});
+  console.log('Socket unavailable: polling refresh passed');
   console.log('Admin browser fixtures: sign-in, overview, drill down, update, mobile status OK');
 });

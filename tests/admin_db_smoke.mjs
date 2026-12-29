@@ -51,7 +51,10 @@ async function bootstrap() {
     console.log('Checked backup and combined upgrade');
   }
   await exec(readFileSync('migrations/005_beta_admin.sql', 'utf8'));
-  console.log('Migrations 001–007 and reapplying 005 passed');
+  const live=readFileSync('migrations/008_admin_live.sql','utf8');
+  await exec(live);
+  await exec(live);
+  console.log('Migrations 001–008 and reapplying 005 passed');
 }
 
 const upsert = `
@@ -190,7 +193,23 @@ try {
   await checkSale(storeId);
   await checkFeedback();
   await checkAdmin();
+  await asUser(null);
+  await deny('SELECT * FROM public.admin_live_signal');
+  await asUser(other);
+  assert.equal((await query('SELECT * FROM public.admin_live_signal')).length,0);
+  await asUser(owner);
+  const rows=await query('SELECT * FROM public.admin_live_signal');
+  assert.equal(rows.length,3);
+  for (const row of rows) {
+    assert.deepEqual(Object.keys(row),['topic','revision']);
+    if (row.topic!=='quota') assert.ok(row.revision>0);
+  }
+  await deny('UPDATE public.admin_live_signal SET revision=0');
   await checkQuota(storeId);
+  assert.equal((await query('SELECT * FROM public.admin_live_signal')).length,0);
+  await exec('RESET ROLE');
+  assert.ok((await query("SELECT revision FROM public.admin_live_signal WHERE topic='quota'"))[0].revision>0);
+  console.log('Live signals verified for all topics, private to verified admins');
 } finally {
   await db.close();
 }

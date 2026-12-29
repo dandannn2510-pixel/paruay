@@ -49,6 +49,7 @@ if (env.VITE_SUPABASE_URL && env.VITE_SUPABASE_ANON_KEY) {
   tests.push(
     checkPrivateSchema('Feedback (004)', '/rest/v1/support_tickets?select=ticket_type,severity,device_info&limit=0'),
     checkPrivateSchema('Label quota (006)', '/rest/v1/beta_ai_counters?select=scope&limit=0'),
+    checkPrivateSchema('Admin signal (008)', '/rest/v1/admin_live_signal?select=topic&limit=0'),
     checkPrivateSchema('Checkout (007)', '/rest/v1/sales?select=track_stock,payment_parts,reversed_at&limit=0')
   );
 } else { console.log('Supabase missing'); process.exitCode=1; }

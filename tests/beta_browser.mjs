@@ -32,11 +32,21 @@ await testBrowser(async (context,baseURL) => {
   assert.match(await p.locator('.shop-display').innerText(),/69.00.*31.00/s);
   await size(375,812);
   await shot(p,'node_modules/front-mobile.png');
+  const prominent = async () => assert.ok(await p.locator('.floating-feedback-btn').evaluate(el=>{
+    const rect=el.getBoundingClientRect();
+    return el.innerText.includes('แจ้งปัญหา') && rect.width>=95 && rect.height>=40 && rect.x>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<=innerHeight && el.contains(document.elementFromPoint(rect.x+15,rect.y+18));
+  }));
+  await prominent();
+  await p.locator('.floating-feedback-btn').click();
+  await p.locator('#fb-message').waitFor();
+  await shot(p,'node_modules/.beta-check/21-report-mobile.png');
+  await click('กลับ');
   await click('ลองใช้ร้านตัวอย่าง');
   await shot(p,'node_modules/register-mobile.png','.select-product');
   for(const width of [320,390,768,960,1024,1280]){
     await size(width,800);
     await p.waitForTimeout(200);
+    await prominent();
     const bad=await p.locator('.app-header,.pos-top-bar,.pos-catalog-panel,.app-workspace-shell,.pos-cart-panel,.product-cards-grid').evaluateAll(els=>els.filter(el=>el.scrollWidth>el.clientWidth+2).map(el=>el.className));
     assert.deepEqual(bad,[], 'overflow at '+width+': '+bad);
   }
@@ -71,7 +81,6 @@ await testBrowser(async (context,baseURL) => {
   await click('แจ้งปัญหาหรือส่งข้อเสนอแนะ');
   await p.waitForURL(baseURL+'feedback');
   await click('ใช้งานยาก');
-  await p.locator('#fb-subject').fill('หาปุ่มพักบิลไม่เจอ');
   await p.locator('#fb-message').fill('ตอนขายบนมือถือ อยากให้เห็นปุ่มพักบิลชัดขึ้น');
   await snap('06-feedback','.fb-page');
   let request;
@@ -86,6 +95,8 @@ await testBrowser(async (context,baseURL) => {
   await click('ลองส่งอีกครั้ง');
   await p.getByText(/ทีมงานได้รับเรื่องแล้ว/).waitFor();
   assert.equal(request.ticket_type,'usability');
+  assert.ok(request.subject.startsWith('ตอนขายบนมือถือ'));
+  assert.equal(request.contact_info,'');
   assert.deepEqual(request.device_info,{});
   await click('กลับ');
   await p.locator('.btn-checkout-giant').click();

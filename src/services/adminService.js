@@ -1,24 +1,29 @@
 import { getSupabaseClient, getSupabaseConfig } from '../utils/supabase.js';
 
+function denied(message) {
+  return Object.assign(new Error(message), { accessDenied: true });
+}
+
 // The server checks auth.uid() and the verified profile on every call. Only
 // the platform project may receive operator notes or supply inbox data.
 async function adminRpc(userId, name, args, signal) {
   const config = getSupabaseConfig();
   if (!config.configured || config.url !== import.meta.env.VITE_SUPABASE_URL?.trim()) {
-    throw new Error('โปรดใช้ฐานข้อมูลกลางของพารวยเพื่อดูข้อมูลผู้ทดลองใช้');
+    throw denied('โปรดใช้ฐานข้อมูลกลางของพารวยเพื่อดูข้อมูลผู้ทดลองใช้');
   }
   const client = getSupabaseClient();
   const session = await client?.auth.getSession();
   if (!userId || session?.data?.session?.user?.id !== userId) {
-    throw new Error('กรุณาเข้าสู่ระบบใหม่ด้วยบัญชีผู้ดูแลที่ยืนยันอีเมลแล้ว');
+    throw denied('กรุณาเข้าสู่ระบบใหม่ด้วยบัญชีผู้ดูแลที่ยืนยันอีเมลแล้ว');
   }
   const query = client.rpc(name, args);
   if (signal) query.abortSignal(signal);
   else if (globalThis.AbortSignal?.timeout) query.abortSignal(AbortSignal.timeout(15000));
-  const { data, error } = await query;
+  const { data, error, status } = await query;
+  if (status === 401 || status === 403) throw denied('ตรวจสิทธิ์ไม่ได้ กรุณาเข้าสู่ระบบผู้ดูแลอีกครั้ง');
   if (!error && data) return data;
   if (error?.code === 'P0002') throw new Error('เรื่องนี้ถูกแก้ไขแล้ว กรุณาโหลดข้อมูลใหม่ก่อนบันทึกอีกครั้ง');
-  if (['42501', 'PGRST301'].includes(error?.code)) throw new Error('กรุณาตรวจสิทธิ์ผู้ดูแลและยืนยันอีเมลก่อนเข้าใช้งาน');
+  if (['42501', 'PGRST301'].includes(error?.code)) throw denied('กรุณาตรวจสิทธิ์ผู้ดูแลและยืนยันอีเมลก่อนเข้าใช้งาน');
   if (error?.code === 'PGRST202') throw new Error('ยังไม่พบฟังก์ชันผู้ดูแล กรุณาติดตั้งฐานข้อมูลรุ่น 005');
   throw new Error('ติดต่อระบบกลางไม่ได้ กรุณาตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง');
 }

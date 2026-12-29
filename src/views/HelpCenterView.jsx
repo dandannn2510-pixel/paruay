@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArrowLeft, Download, MessageSquarePlus, Printer, Search } from 'lucide-react';
+import { ArrowLeft, Download, Printer, Search } from 'lucide-react';
+import { FloatingFeedbackButton } from '../components/FloatingFeedbackButton';
 import { chapters } from '../data/manual';
 import '../styles/handbook.css';
 
@@ -23,9 +24,9 @@ export function HelpCenterView({ onBack, onStartSignup, onOpenFeedback }) {
   return <div className="handbook">
     <header className="hand-tools">
       <button onClick={onBack}><ArrowLeft size={18}/> กลับ</button>
-      <button onClick={onOpenFeedback} aria-label="แจ้งปัญหาหรือส่งข้อเสนอแนะ"><MessageSquarePlus size={20}/><span>แจ้งปัญหา</span></button>
+      <FloatingFeedbackButton compact onClick={onOpenFeedback}/>
       <button onClick={() => window.print()} aria-label="พิมพ์"><Printer size={18}/><span>พิมพ์</span></button>
-      <a href="/manual/paruay.pdf" download><Download size={18}/> ดาวน์โหลด PDF</a>
+      <a href="/manual/paruay.pdf" download><Download size={18}/> <span>ดาวน์โหลด</span> PDF</a>
     </header>
     <main className="hand-pages">
       <section className="hand-cover" id="contents" tabIndex={-1}>

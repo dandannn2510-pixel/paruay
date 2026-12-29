@@ -37,6 +37,7 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
   const [notice, setNotice] = useState(null);
   const [history, setHistory] = useState(() => listLocalFeedbackTickets(scope));
   const noticeRef = useRef(null);
+  const optionalRef = useRef(null);
   useEffect(() => {
     if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest' });
   }, [notice]);
@@ -52,7 +53,9 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
       const result = retryId
         ? await retryFeedbackTicket(scope, retryId)
         : await submitFeedbackTicket({
-            scope, ticketType, severity, subject, message, reporterName,
+            scope, ticketType, severity,
+            subject: subject.trim() || Array.from(message.trim().split(/\r?\n/)[0]).slice(0,55).join(''),
+            message, reporterName,
             contactInfo, currentView: currentViewName, includeDeviceInfo,
           });
       setHistory(listLocalFeedbackTickets(scope));
@@ -61,6 +64,7 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
         return;
       }
       if (!retryId) {
+        if (optionalRef.current) optionalRef.current.open = false;
         setSubject('');
         setMessage('');
         setContactInfo('');
@@ -104,8 +108,8 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
           {standalone && <img src="/logo.png" alt="พารวย" width="34" height="34" />}
           <span className="beta-tag">{BETA_BADGE_LABEL}</span>
         </div>
-        <h1 id="fb-title">แจ้งปัญหาและข้อเสนอแนะ</h1>
-        <p className="fb-intro">พารวยเปิดให้ใช้ฟรีในช่วงทดลอง ถ้าเจอจุดที่ติดขัดหรือมีไอเดียให้ร้านทำงานง่ายขึ้น เล่าให้เราฟังได้เลย</p>
+        <h1 id="fb-title">แจ้งปัญหา</h1>
+        <p className="fb-intro">เล่าสั้น ๆ ว่าติดตรงไหน หรืออยากให้ปรับอะไร ส่งได้โดยไม่ต้องบอกชื่อ</p>
         <div className="feedback-page-grid">
           <form className="pos-card-box" onSubmit={event => { event.preventDefault(); send(); }}>
             <fieldset className="feedback-form" disabled={Boolean(busy)}>
@@ -142,19 +146,18 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
               )}
 
               <div>
-                <label className="form-label" htmlFor="fb-subject">หัวข้อสั้น ๆ *</label>
-                <input id="fb-subject" className="form-control" type="text" required maxLength={120}
-                  placeholder={`เช่น ${example[0]}`} value={subject}
-                  onChange={event => { setSubject(event.target.value); setNotice(null); }} />
-              </div>
-              <div>
-                <label className="form-label" htmlFor="fb-message">รายละเอียด *</label>
+                <label className="form-label" htmlFor="fb-message">{ticketType === 'bug' ? 'เกิดอะไรขึ้น' : 'เล่าให้เราฟัง'} *</label>
                 <textarea id="fb-message" className="form-control" rows={4} required maxLength={2000}
                   aria-describedby="fb-privacy" placeholder={example[1]}
                   value={message} onChange={event => setMessage(event.target.value)} />
                 <p id="fb-privacy">อย่าใส่รหัสผ่าน รหัส PIN คีย์ส่วนตัว หรือข้อมูลลูกค้า</p>
               </div>
 
+              <details ref={optionalRef} className="fb-optional">
+                <summary>เพิ่มหัวข้อหรือช่องทางติดต่อกลับ <small>(ไม่บังคับ)</small></summary>
+                <label className="form-label" htmlFor="fb-subject">หัวข้อสั้น ๆ</label>
+                <input id="fb-subject" className="form-control" type="text" maxLength={120}
+                  placeholder={example[0]} value={subject} onChange={e => setSubject(e.target.value)} />
               <div className="fb-fields">
                 <div>
                   <label className="form-label" htmlFor="fb-name">ชื่อเล่น (ไม่บังคับ)</label>
@@ -167,6 +170,7 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
                     placeholder="อีเมล เบอร์โทร หรือ LINE" onChange={event => setContactInfo(event.target.value)} />
                 </div>
               </div>
+              </details>
               <label className="feedback-device-opt">
                 <input type="checkbox" checked={includeDeviceInfo} onChange={event => setIncludeDeviceInfo(event.target.checked)} />
                 <span>แนบชื่อเบราว์เซอร์ ขนาดหน้าจอ และชื่อหน้าที่ใช้ เพื่อช่วยหาสาเหตุ</span>
@@ -208,9 +212,9 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
               </section>
             )}
             <section className="pos-card-box">
-              <h2>ลองเขียนแบบนี้ก็ได้</h2>
+              <h2>ตัวอย่างจากหน้าร้าน</h2>
               <p className="fb-example">{example[1]}</p>
-              <p>ถ้ามีข้อความเตือน บอกเราด้วยว่าขึ้นว่าอะไร จะช่วยให้ทีมงานลองทำตามได้ง่ายขึ้น</p>
+              <p>ถ้าเห็นข้อความเตือน ช่วยบอกด้วยว่าหน้าจอขึ้นว่าอะไร</p>
             </section>
             {sent.length > 0 && (
               <section className="pos-card-box">

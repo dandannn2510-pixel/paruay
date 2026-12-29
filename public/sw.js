@@ -1,5 +1,5 @@
 // PARUAY POS Service Worker — Offline-First App Shell Cache
-const CACHE_NAME = 'paruay-pos-shell-v5';
+const CACHE_NAME = 'paruay-pos-shell-v6';
 const PRECACHE_URLS = ['/', '/index.html', '/manifest.json', '/logo.png'];
 
 self.addEventListener('install', (event) => {

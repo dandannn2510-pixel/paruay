@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, BookOpen, Plus, Minus, RotateCcw, Menu, X, Download } from 'lucide-react';
+import { FloatingFeedbackButton } from '../components/FloatingFeedbackButton';
 import { formatBaht } from '../utils/money';
 
 const shelf = [
@@ -42,7 +43,7 @@ function Counter() {
   return <section className="shop-counter" aria-label="ลองคิดเงิน">
     <div className="shop-awning" aria-hidden="true">{Array.from({length: 13}, (_, i) => <i key={i} />)}</div>
     <div className="shop-counter-title">
-      <strong>แตะของบนชั้นเพื่อลองขาย</strong>
+      <strong>แตะสินค้าเพื่อเพิ่มลงบิล</strong>
       <button onClick={() => { setBill({}); setCash(100); }}><RotateCcw size={14} /> ล้างบิล</button>
     </div>
     <div className="shop-shelf">
@@ -74,6 +75,13 @@ function Counter() {
 export function LandingView({onStartSignup, onStartLogin, onEnterDemo, onOpenTools, onOpenHelp, onOpenFeedback, onOpenPublicShop}) {
   const [menu, setMenu] = useState(false);
   return <div className="shop-front">
+    <div className="shop-invite">
+      <div className="shop-width">
+        <strong>รุ่นทดลองฟรี</strong>
+        <span>ใช้แล้วติดตรงไหน หรืออยากให้เพิ่มอะไร บอกเราได้เลย</span>
+        <FloatingFeedbackButton compact onClick={onOpenFeedback}/>
+      </div>
+    </div>
     <header className="shop-nav">
       <div className="shop-width">
         <div className="shop-sign"><img src="/logo.png" alt="" />พารวย</div>
@@ -92,27 +100,21 @@ export function LandingView({onStartSignup, onStartLogin, onEnterDemo, onOpenToo
     <main>
       <div className="shop-width shop-window">
         <div className="shop-intro">
-          <strong className="shop-edition">เปิดให้ทดลองใช้ฟรี</strong>
-          <h1>คิดเงินหน้าร้าน<br /><em>รู้ยอดหลังปิดร้าน</em></h1>
-          <p>ขายเป็นชิ้น เป็นแพ็ก หรือชั่งตามงบลูกค้า<br />เช็กของที่เหลือกับยอดขายได้ทั้งมือถือและคอม</p>
+          <div className="shop-edition">โปรแกรมขายหน้าร้าน</div>
+          <h1>ลองขาย<span>สักบิล</span></h1>
+          <p>หมู 50 บาท น้ำ 2 ขวด ลูกค้าจ่ายแบงก์ร้อย</p>
+          <p className="shop-question">ดูเงินทอนที่ท้ายบิล แล้วลองเปลี่ยนของบนชั้นได้เลย</p>
           <div className="shop-actions">
             <button className="shop-open" onClick={onEnterDemo}>ลองใช้ร้านตัวอย่าง <ArrowRight size={20} /></button>
             <button onClick={onOpenHelp}><BookOpen size={18} /> เปิดคู่มือ</button>
           </div>
-          <small>ลองขายได้เลย ไม่ต้องสมัครหรือผูกบัตร</small>
+          <small>ใช้มือถือหรือคอมก็ได้ ไม่ต้องสมัคร</small>
         </div>
         <Counter />
       </div>
-      <div className="shop-invite">
-        <div className="shop-width">
-          <strong>พารวยยังอยู่ในช่วงทดลอง</strong>
-          <span>ถ้าคิดเงินติดขัด หาปุ่มไม่เจอ หรืออยากให้เพิ่มอะไร เล่าให้เราฟังได้เลย</span>
-          <button onClick={onOpenFeedback}>ส่งความคิดเห็น <ArrowRight size={17} /></button>
-        </div>
-      </div>
       <section className="shop-width shop-guide" id="questions">
         <div>
-          <h2>ก่อนเปิดร้าน</h2>
+          <h2>คู่มือหน้าร้าน</h2>
           <p>ดูวิธีเพิ่มสินค้า รับเงิน และตรวจยอดทีละขั้น</p>
           <button onClick={onOpenHelp}><BookOpen size={18} /> อ่านคู่มือพร้อมภาพ</button>
           <a href="/manual/paruay.pdf" download><Download size={18} /> เก็บคู่มือ PDF ไว้ในเครื่อง</a>

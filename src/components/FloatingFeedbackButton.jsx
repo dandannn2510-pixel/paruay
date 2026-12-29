@@ -1,4 +1,4 @@
-import { MessageSquarePlus } from 'lucide-react';
+import { Megaphone } from 'lucide-react';
 import '../styles/feedback-button.css';
 
 /**
@@ -15,7 +15,7 @@ export function FloatingFeedbackButton({ onClick, compact = false }) {
       aria-label="แจ้งปัญหาหรือส่งข้อเสนอแนะ"
       title="เจอปัญหาหรืออยากให้ปรับปรุงตรงไหน แจ้งทีมงานได้เลย"
     >
-      <MessageSquarePlus size={20} aria-hidden="true" />
+      <Megaphone size={22} strokeWidth={2.4} aria-hidden="true" />
       <span>แจ้งปัญหา</span>
     </button>
   );

@@ -36,9 +36,8 @@
 .shop-front .shop-open:hover { background: var(--primary-hover); color: white; }
 .shop-front .shop-menu { display: none; }
 .shop-window { display: grid; grid-template-columns: 1fr 0.91fr; align-items: center; gap: 5%; padding-block: clamp(42px,5.5vw,88px); }
-.shop-edition { color: var(--brand-red); border-block: 1.5px solid; padding: 3px 0; font-size: 17px; }
 .shop-intro h1 { color: var(--ink); font-size: clamp(46px,5vw,68px); line-height: 1.19; letter-spacing: -.035em; font-weight: 700; margin: 24px 0 14px; }
-.shop-intro em { font-style: normal; color: var(--brand-red); }
+
 .shop-intro p { color: #394e46; font-size: clamp(17px,1.55vw,21px); line-height: 1.65; }
 .shop-actions { gap: 22px; margin: 30px 0 13px; }
 .shop-actions button { font-size: 18px; font-weight: 600; }
@@ -68,9 +67,8 @@
 .shop-display { background: var(--ink); color: white; padding-block: 12px; }
 .shop-display b { margin-left: 8px; font-size: 26px; }
 .shop-display span:last-child { color: #ffda84; }
-.shop-invite { border-block: 1px solid #ddc796; background: #f8e8bf; }
 .shop-invite .shop-width { padding-block: 14px; gap: 18px; }
-.shop-invite button { margin-left: auto; color: #88291e; font-weight: 600; }
+
 .shop-guide { display: grid; grid-template-columns: 38% 1fr; gap: 4%; padding-block: 70px; }
 .shop-guide h2 { font-size: 34px; margin-bottom: 6px; }
 .shop-guide :is(a,button) { display: flex; justify-content: start; color: var(--brand-red); }
@@ -212,9 +210,91 @@
 .app-container .metric-card .metric-label { font-size: 14px; }
 .app-container .metrics-grid { gap: 8px; }
 .app-container .metric-number { color: var(--ink); }
-.shop-invite .shop-width { padding-right: 116px; }
-@media (max-width: 950px) { .shop-invite .shop-width { padding-right: 0; } }
-@media (max-width: 600px) {
-  .shop-front ~ .floating-feedback-btn span { display:none; }
-  .shop-front ~ .floating-feedback-btn { padding: 10px; right: 4px; }
+
+/* Shopfront and the trial notice share the counter's ink and price-tag colours. */
+.shop-front .shop-invite {
+  position:sticky; top:0; z-index:12;
+  background:#143932; color:#fffaf1;
+}
+.shop-invite .shop-width { padding:8px 0 10px; gap:16px; flex-wrap:nowrap; }
+.shop-invite strong {color:#ffe080; font-size:16px;white-space:nowrap}
+.shop-invite .shop-width > span {border-left:1px solid #94a79e;padding-left:16px}
+.shop-invite .floating-feedback-btn.is-compact { margin-left:auto; font-size:18px; padding-inline:20px; min-height:45px; border-color:#251e0f }
+.shop-nav .shop-width {min-height:69px;}
+.shop-nav .shop-open {background:transparent;color:var(--ink);border:1px solid var(--ink)}
+.shop-nav .shop-open:hover { background:var(--ink); }
+.shop-front main {background:white}
+.shop-front main::before {content:none}
+.shop-window {position:relative;isolation:isolate;padding-block:clamp(36px,4.4vw,68px)}
+.shop-window::before {
+  content:"";position:absolute;inset:0 calc((100% - 100vw)/2);z-index:-1;
+  background-color:#fcf9ef;
+  background-image:linear-gradient(#577c680a 1px, transparent 1px),linear-gradient(90deg,#577c680a 1px,transparent 1px);
+  background-size:28px 28px;
+  border-bottom:1px solid var(--rule);
+}
+.shop-front {overflow-x:clip;}
+.shop-edition {display:flex;align-items:center;gap:10px; color:var(--leaf); font-weight:600; font-size:18px;}
+.shop-edition::before {content:"";height:3px;width:36px;background:var(--brand-red)}
+.shop-intro h1 { font-size:clamp(48px,6.1vw,82px); letter-spacing:-.035em; line-height:1.25; margin:12px 0 23px;}
+.shop-intro h1 span { position:relative;display:inline-block; }
+.shop-intro h1 span::after {content:"";position:absolute;bottom:1%;left:1%;right:-3%;height:7%;border-top:4px solid var(--brand-red);border-radius:65%;transform:rotate(-3deg)}
+.shop-intro p {font-weight:600;font-size:clamp(17px,1.6vw,22px);color:var(--ink)}
+.shop-intro .shop-question {font-size:clamp(15px,1.4vw,18px);color:var(--text-secondary);font-weight:400;max-width:28em;margin-top:5px}
+.shop-intro small {display:block}
+.shop-open,.shop-counter,.shop-display {font-variant-numeric:tabular-nums}
+.shop-line button {background:#f2f3e9;border:1px solid var(--rule);border-radius:3px;min-height:30px;margin:6px 2px}
+.shop-counter-title {padding-block:3px;}
+.shop-guide {padding-block:45px;}
+.shop-guide h2{font-size:27px}
+.app-header .header-left-group {min-width:0}
+.app-header .header-brand,.app-header .brand-titles {min-width:0}
+.app-header .brand-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:clamp(110px,18vw,320px)}
+.app-header .header-right-badges {flex-shrink:0;}
+.app-container .product-pos-card {border-radius:4px;box-shadow:none;}
+.app-container .product-pos-card .card-image-wrap {border-bottom:1px solid #e8e7d9;background:#fbf8ed}
+.app-container .cart-header {border-bottom:2px solid var(--ink)}
+.app-container .cart-empty-state {padding:28px 10px;color:var(--text-secondary);line-height:1.8}
+.app-container .cart-empty-state p {font-size:20px;font-weight:600;color:var(--ink)}
+.app-container .cart-empty-state small {font-size:14px}
+.app-container .cart-empty-state svg {display:none}
+.app-container .cart-empty-state::before {content:"";margin:0 auto 10px;display:block;width:80%;height:35px;border-block:1px dashed #c9c6b7;background:repeating-linear-gradient(transparent 0 11px,#e3e2d6 11px 12px)}
+.app-container .beta-status {padding-block:4px;}
+@media (max-width:1100px) { .app-header .header-page-title {display:none;} }
+@media (max-width:800px) {
+  .shop-invite .shop-width {gap:9px;padding:6px 0 8px;}
+  .shop-invite .shop-width > span {display:none}
+  .shop-invite .floating-feedback-btn.is-compact {font-size:16px;padding-inline:14px;min-height:42px}
+  .shop-nav .shop-width {min-height:56px}
+  .shop-edition {font-size:15px;}
+  .shop-window {padding-top:23px;gap:23px}
+  .shop-intro h1 {font-size:clamp(37px,11vw,55px);margin:4px 0 12px}
+  .shop-intro p {font-size:16px;}
+  .shop-intro .shop-question {font-size:15px;line-height:1.48;margin-top:2px}
+  .shop-actions {margin:17px 0 7px;gap:16px}
+  .shop-actions .shop-open {min-height:47px}
+  .shop-intro small {font-size:14px}
+  .shop-sign {gap:7px}
+  .shop-nav .shop-width {gap:10px;}
+  .shop-invite strong::after {content:" · ติดตรงไหนบอกเราได้"}
+}
+@media (max-width:398px) {
+  .shop-invite strong {font-size:14px}
+  .shop-invite strong::after {content:" · ใช้ยากไหม?"}
+  .shop-nav .shop-width {gap:8px}
+  .shop-counter-title {padding-inline:4%;font-size:14px}
+}
+@media (max-width:349px) {
+  .shop-actions {gap:9px;}
+  .shop-actions .shop-open {padding-inline:10px}
+  .shop-intro p {font-size:15px;}
+}
+
+@media(max-width:480px){
+ .app-header .header-right-badges > .icon-tool-btn:last-child {display:none}
+ .app-header .header-right-badges {gap:6px}
+ .app-header .brand-tagline {white-space:nowrap}
+}
+@media(max-width:355px){
+ .app-header .header-right-badges .sync-pill span {display:none}
 }

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   fetchAdminOverview, fetchAdminTickets, updateAdminTicket, checkSystemServicesHealth, ticketsCsv,
 } from '../services/adminService';
 import { TICKET_TYPES, TICKET_STATUS_LABELS, TICKET_SEVERITIES } from '../services/feedbackService';
+import { useAdminLive, useAdminQuery } from '../hooks/useAdminLive';
 import '../styles/beta-admin.css';
 
 const filtersDefault = { status: '', type: '', priority: '', search: '', page: 1 };
@@ -27,27 +28,27 @@ const date = (value, withTime = false) => value ? new Date(value).toLocaleString
   ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}),
 }) : '—';
 
-function useAdminQuery(request, userId, refresh, filters) {
-  const [result, setResult] = useState(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const timer = setTimeout(() => {
-      controller.abort();
-      setResult({ refresh, filters, error: 'ระบบตอบช้าเกินไป กรุณาโหลดใหม่' });
-    }, 15000);
-    const query = filters ? request(userId, filters, signal) : request(userId, signal);
-    query.then(data => {
-      if (!signal.aborted) setResult({ refresh, filters, data });
-    }).catch(error => {
-      if (!signal.aborted) setResult({ refresh, filters, error: error.message });
-    }).finally(() => clearTimeout(timer));
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [request, userId, refresh, filters]);
-  return result?.refresh === refresh && result?.filters === filters ? result : {};
+const openFilter = { ...filtersDefault, status: 'open' };
+const liveLabels = {
+  live: 'อัปเดตสด', connecting: 'กำลังเชื่อมต่อ', poll: 'ตรวจทุก 8 วินาที', offline: 'ออฟไลน์ · รอเชื่อมต่อ',
+};
+function NewReports({ userId, refresh, openInbox }) {
+  const { data, error } = useAdminQuery(fetchAdminTickets, userId, refresh, openFilter);
+  return <section className="ba-panel ba-arrivals">
+    <div className="ba-arrival-title">
+      <h3>แจ้งเข้ามาล่าสุด</h3>
+      <button type="button" onClick={() => openInbox({status:'open'})}>ดูทั้งหมด <ChevronRight size={16}/></button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {!error && !data && <p>กำลังเปิดกล่องรับเรื่อง…</p>}
+    {data?.total === 0 && <p>ยังไม่มีเรื่องใหม่ เมื่อมีคนส่งเข้ามาจะเห็นที่นี่</p>}
+    {data?.tickets.slice(0,4).map(t => <button type="button" key={t.id} className="ba-arrival" onClick={() => openInbox({search:t.id})}>
+      <time>{date(t.created_at,true)}</time>
+      <b>{t.subject}</b>
+      <span data-urgent={t.severity==='high'}>{t.severity==='high' ? 'เร่งด่วน' : types[t.ticket_type]}</span>
+      <ChevronRight size={17}/>
+    </button>)}
+  </section>;
 }
 
 function Trend({ days }) {
@@ -79,7 +80,7 @@ function Trend({ days }) {
   );
 }
 
-function Overview({ stats, openInbox }) {
+function Overview({ stats, openInbox, userId, refresh }) {
   const unresolved = stats.openTickets + stats.inProgressTickets;
   return (
     <div className="ba-stack">
@@ -89,6 +90,7 @@ function Overview({ stats, openInbox }) {
         <div><span>บิลวันนี้</span><b>{number(stats.todaySalesBills)}</b><small>สะสม {number(stats.totalSalesBills)} บิล</small></div>
         <div><span>เรื่องค้าง</span><b>{number(unresolved)}</b><small>แก้หรือปิดแล้ว {number(stats.resolvedTickets)} เรื่อง</small></div>
       </section>
+      <NewReports userId={userId} refresh={refresh} openInbox={openInbox} />
       <div className="ba-grid">
         <section className="ba-panel">
           <h3>เรื่องที่ต้องติดตาม</h3>
@@ -147,7 +149,7 @@ function exportPage(rows) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-function TicketEditor({ ticket, userId, onSaved }) {
+function TicketEditor({ ticket, userId, onSaved, onEdit, onDiscard, conflict }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const info = ticket.device_info || {};
@@ -156,12 +158,14 @@ function TicketEditor({ ticket, userId, onSaved }) {
 
   async function save(event) {
     event.preventDefault();
+    if (saving || conflict) return;
     const form = new FormData(event.currentTarget);
     setSaving(true);
     setError('');
     try {
       await updateAdminTicket(userId, ticket, form.get('status'), form.get('note'));
       onSaved(ticket.id);
+      setSaving(false);
     } catch (err) {
       setError(err.message);
       setSaving(false);
@@ -180,7 +184,10 @@ function TicketEditor({ ticket, userId, onSaved }) {
         </span>
         <b data-status={ticket.status}>{TICKET_STATUS_LABELS[ticket.status]}</b>
       </summary>
-      <form onSubmit={save} className="ba-stack">
+      <form onSubmit={save} onChange={() => onEdit(ticket)} className="ba-stack">
+        {conflict && <div role="alert" className="ba-conflict">มีคนแก้เรื่องนี้แล้ว ข้อความที่คุณพิมพ์ยังอยู่ คัดลอกเก็บไว้ก่อนเปิดฉบับล่าสุด
+          <button type="button" className="btn btn-secondary" onClick={onDiscard}>ทิ้งฉบับร่างและดูข้อมูลล่าสุด</button>
+        </div>}
         <p>{ticket.message}</p>
         <div>
           <small>ผู้ส่งและช่องทางติดต่อ</small>
@@ -200,7 +207,7 @@ function TicketEditor({ ticket, userId, onSaved }) {
             disabled={saving} defaultValue={ticket.status}>
             {Object.entries(TICKET_STATUS_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
-          <button disabled={saving} className="btn btn-primary">{saving ? 'กำลังบันทึก…' : 'บันทึกการแก้ไข'}</button>
+          <button type="submit" disabled={saving || conflict} className="btn btn-primary">{saving ? 'กำลังบันทึก…' : 'บันทึกการแก้ไข'}</button>
         </div>
         {error && <p role="alert" className="text-danger">{error}</p>}
       </form>
@@ -211,6 +218,12 @@ function TicketEditor({ ticket, userId, onSaved }) {
 function Inbox({ userId, refresh, filters, setFilters, onSaved }) {
   const { data, error } = useAdminQuery(fetchAdminTickets, userId, refresh, filters);
   const update = patch => setFilters({ ...filters, page: 1, ...patch });
+  const [drafts, setDrafts] = useState({});
+  function clear(id) {
+    setDrafts(prev => { const next={...prev}; delete next[id]; return next; });
+  }
+  const rows = data?.tickets || [];
+  const pinned = Object.values(drafts).filter(t=>!rows.some(r=>r.id===t.id));
   const pages = Math.max(1, Math.ceil((data?.total || 0) / 20));
   const options = [
     ['status', 'ทุกสถานะ', { pending: 'ค้างทั้งหมด', ...TICKET_STATUS_LABELS }],
@@ -247,9 +260,15 @@ function Inbox({ userId, refresh, filters, setFilters, onSaved }) {
               onClick={() => exportPage(data.tickets)}><Download size={15} /> CSV หน้านี้</button>
           </div>
           {!data.tickets.length && <p className="py-4">ไม่พบเรื่องในหน้านี้</p>}
-          {data.tickets.map(ticket => (
-            <TicketEditor key={ticket.id} ticket={ticket} userId={userId} onSaved={onSaved} />
-          ))}
+          {pinned.length>0 && <p role="status">แสดงเรื่องที่คุณกำลังแก้ไขไว้ด้วย แม้จะอยู่นอกผลค้นหาล่าสุด</p>}
+          {[...pinned,...rows].map(t => {
+            const base = drafts[t.id] || t;
+            return <TicketEditor key={base.id + base.updated_at} ticket={base} userId={userId}
+              conflict={base.updated_at !== t.updated_at}
+              onEdit={ticket => setDrafts(prev => prev[t.id] ? prev : {...prev, [t.id]:ticket})}
+              onDiscard={() => clear(t.id)}
+              onSaved={id=>{clear(id); onSaved(id);}} />;
+          })}
           {(pages > 1 || filters.page > 1) && (
             <div className="ba-pair">
               <button className="btn btn-secondary btn-sm" disabled={filters.page === 1}
@@ -353,9 +372,15 @@ function AdminConsole({ userId }) {
   const [tab, setTab] = useState('overview');
   const [filters, setFilters] = useState(filtersDefault);
   const [notice, setNotice] = useState('');
-  const { data: stats, error } = useAdminQuery(fetchAdminOverview, userId, refresh);
+  const {version, state} = useAdminLive(userId);
+  const {data:stats, error, at} = useAdminQuery(fetchAdminOverview, userId, refresh + version.overview);
+  const [seen, setSeen] = useState(null);
+  const total = stats ? stats.openTickets + stats.inProgressTickets + stats.resolvedTickets : null;
+  const newCount = total !== null && seen !== null ? Math.max(0, total - seen) : 0;
+  if (total !== null && (seen === null || total < seen)) setSeen(total);
 
   function openInbox(patch) {
+    setSeen(total);
     setFilters({ ...filtersDefault, ...patch });
     setTab('tickets');
     setNotice('');
@@ -372,7 +397,10 @@ function AdminConsole({ userId }) {
       <div className="section-header">
         <div>
           <h2>ศูนย์แอดมิน</h2>
-          <small>รุ่นทดลองฟรี {stats && '· อัปเดต ' + date(stats.generatedAt, true)}</small>
+          <small className="ba-live" data-state={error ? 'error' : state}>
+            <i aria-hidden="true"/>{error ? 'ข้อมูลอาจล่าช้า' : liveLabels[state]}
+            {at && ' · ตรวจล่าสุด ' + new Date(at).toLocaleTimeString('th-TH',{timeZone:'Asia/Bangkok'})}
+          </small>
         </div>
         <button className="btn btn-secondary btn-sm" disabled={!stats && !error} onClick={() => reload()}>
           <RefreshCw size={15} /> โหลดใหม่
@@ -385,6 +413,7 @@ function AdminConsole({ userId }) {
           <nav className="ba-tabs" aria-label="เมนูผู้ดูแล">
             {Object.entries(tabs).map(([key, label]) => (
               <button key={key} aria-pressed={tab === key} onClick={() => {
+                if (key === 'tickets') setSeen(total);
                 setTab(key);
                 setNotice('');
               }}>
@@ -392,12 +421,17 @@ function AdminConsole({ userId }) {
               </button>
             ))}
           </nav>
+          <div aria-live="polite">
+            {newCount>0 && <button type="button" className="ba-new" onClick={() => tab === 'tickets' ? setSeen(total) : openInbox({status:'open'})}>
+              มีเรื่องใหม่ {number(newCount)} เรื่อง · {tab === 'tickets' ? 'รับทราบ' : 'เปิดกล่องรับเรื่อง'} <ChevronRight size={17}/>
+            </button>}
+          </div>
           {notice && <p role="status" className="mb-4 text-success">{notice}</p>}
-          {tab === 'overview' && <Overview stats={stats} openInbox={openInbox} />}
-          {tab === 'tickets' && <Inbox userId={userId} refresh={refresh} filters={filters}
+          {tab === 'overview' && <Overview stats={stats} openInbox={openInbox} userId={userId} refresh={refresh+version.feedback} />}
+          {tab === 'tickets' && <Inbox key={JSON.stringify(filters)} userId={userId} refresh={refresh+version.feedback} filters={filters}
             setFilters={setFilters} onSaved={id => reload('บันทึกเรื่อง #' + id.slice(0, 8) + ' แล้ว')} />}
           {tab === 'directory' && <Directory stats={stats} />}
-          {tab === 'health' && <Health stats={stats} userId={userId} refresh={refresh} openInbox={openInbox} />}
+          {tab === 'health' && <Health stats={stats} userId={userId} refresh={refresh+version.quota} openInbox={openInbox} />}
         </>
       )}
     </div>

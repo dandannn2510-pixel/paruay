@@ -301,7 +301,6 @@ export default function App() {
             setPublicPage('shop');
           }}
         />
-        {reportButton}
       </>
     );
   }
@@ -383,14 +382,14 @@ export default function App() {
       {!isDemoMode && (
         <div className="beta-status">
           <strong>รุ่นทดลองฟรี</strong>
-          <button type="button" onClick={openFeedback}>เจอปัญหาหรือใช้ยากตรงไหน? บอกเราได้เลย</button>
+          <span>ใช้ติดขัดตรงไหน กดแจ้งปัญหาได้เลย</span>
         </div>
       )}
       {isDemoMode && (
         <div className="demo-top-banner" role="status">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="demo-banner-tag">ร้านตัวอย่าง</span>
-            <span className="hide-on-mobile">ทดลองใช้ฟรี · ข้อมูลแยกจากร้านจริง · ใช้ติดขัด กดแจ้งปัญหาได้เลย</span>
+            <span className="hide-on-mobile">ลองขายได้ฟรี บิลนี้แยกจากร้านจริง</span>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -430,7 +429,7 @@ export default function App() {
           <div className="header-brand" onClick={() => handleNavClick('pos')}>
             <img src="/logo.png" alt="พารวย" className="brand-logo-img" />
             <div className="brand-titles">
-              <h1 className="brand-name">{activeStore?.name || settings.shopName || 'พารวย'}</h1>
+              <h1 className="brand-name">{isDemoMode ? 'พารวย' : activeStore?.name || settings.shopName || 'พารวย'}</h1>
               <span className="brand-tagline">
                 {ROLE_LABELS_TH[userRole] || 'เจ้าของร้าน'}
               </span>
@@ -457,7 +456,7 @@ export default function App() {
         </div>
 
         <div className="header-right-badges">
-          {safeView === 'pos' && <FloatingFeedbackButton compact onClick={openFeedback} />}
+          <FloatingFeedbackButton compact onClick={openFeedback} />
           {/* Online / Cloud Sync Status Button (click to sync immediately across devices) */}
           <button
             type="button"
@@ -638,7 +637,7 @@ export default function App() {
       </div>
 
       {/* Floating Feedback Button (hidden inside full-screen camera scanner & feedback page itself) */}
-      {!['mobileScanner','feedback','pos'].includes(safeView) && reportButton}
+
 
       {/* Interactive 5-Step Walkthrough Modal */}
       <InteractiveGuideModal
