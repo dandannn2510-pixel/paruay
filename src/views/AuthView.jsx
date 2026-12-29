@@ -53,6 +53,11 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
       if (mode === 'signup') {
         const res = await signUp({ email, password, fullName });
         if (!res.success) setError(res.error);
+        else if (res.verificationRequired) {
+          setMode('login');
+          setPassword('');
+          setNotice('กรุณาตรวจกล่องจดหมายและจดหมายขยะ เปิดลิงก์ยืนยันก่อนเข้าใช้งาน ถ้าเคยสมัครแล้วให้เข้าสู่ระบบได้เลย');
+        }
       } else if (mode === 'login') {
         const res = await signIn({ email, password });
         if (!res.success) setError(res.error);

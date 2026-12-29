@@ -86,7 +86,7 @@ export function buildCartItem(product, options = {}) {
       subtotalSatang = bahtToSatang(priceTarget);
       finalWeightKg =
         pricePerKgSatang > 0
-          ? Number(((subtotalSatang * 1000) / pricePerKgSatang / 1000).toFixed(4))
+          ? Number((weightInKg > 0 ? Number(weightInKg) : subtotalSatang / pricePerKgSatang).toFixed(4))
           : 0;
     } else if (weightInKg !== null && weightInKg !== undefined && Number(weightInKg) > 0) {
       finalWeightKg = Number(Number(weightInKg).toFixed(4));
@@ -163,7 +163,7 @@ export function executeCheckout({
   storeId,
   cart,
   products,
-  salesHistory,
+  salesHistory = [],
   paymentMethod = 'cash',
   payments = null, // Support split payments: [{ method: 'cash', amount: 100 }, { method: 'promptpay', amount: 50 }]
   cashReceived = 0,
@@ -248,7 +248,7 @@ export function executeCheckout({
         : calcLineTotalSatang(unitPriceSatang, item.qty, itemDiscountSatang);
 
     if (unitCostSatangSnapshot <= 0) hasIncompleteCost = true;
-    const lineCogsSatang = Math.round((unitCostSatangSnapshot * Math.round(qtyBaseDeducted * 1000)) / 1000);
+    const lineCogsSatang = calcLineTotalSatang(unitCostSatangSnapshot, qtyBaseDeducted);
 
     subtotalSatang += lineTotalSatang;
     cogsSatang += lineCogsSatang;
@@ -297,6 +297,13 @@ export function executeCheckout({
     }
     cashReceivedSatang = paidSum;
     changeSatang = ch.changeSatang;
+    // The drawer receives only the cash kept after returning change.
+    if (changeSatang) {
+      const cash = normalizedPayments.find(p => p.method === 'cash');
+      if (!cash || cash.amountSatang < changeSatang) return {success:false, error:'ยอดเงินโอนเกินยอดบิล'};
+      cash.amountSatang -= changeSatang;
+      cash.amount = satangToBaht(cash.amountSatang);
+    }
   } else if (paymentMethod === 'cash') {
     cashReceivedSatang = bahtToSatang(cashReceived || satangToBaht(totalSatang));
     const ch = calcChangeSatang(cashReceivedSatang, totalSatang);
@@ -400,7 +407,7 @@ export function executeRefundOrVoid({
   }
 
   const restoreMap = new Map();
-  if (restockItems) {
+  if (restockItems && target.trackStock !== false) {
     for (const item of target.items || []) {
       if (!item.productId || item.isUnregistered) continue;
       const qtyBase = Number(item.qtyBaseDeducted ?? toBaseUnitQty(item.qty, item.conversionRate || 1));

@@ -46,6 +46,19 @@ function isMockStarterProduct(p) {
   return Boolean(p && INITIAL_MOCK_IDS.has(p.id));
 }
 
+// Keep device-only credit and shift fields when fresh sales arrive. A store
+// can have more history on this device than fits into the latest cloud page.
+function mergeSales(local, remote) {
+  const byKey = new Map(local.filter(s=>s.idempotencyKey).map(s=>[s.idempotencyKey,s]));
+  const merged = remote.map(sale => {
+    const previous = byKey.get(sale.idempotencyKey);
+    byKey.delete(sale.idempotencyKey);
+    return { ...previous, ...sale };
+  });
+  return [...merged, ...byKey.values(), ...local.filter(s=>!s.idempotencyKey)]
+    .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt));
+}
+
 function makePrefix(storeId) {
   if (!storeId || storeId === 'store_legacy') return 'paruay_pos_';
   return `paruay_store_${storeId}_`;
@@ -154,6 +167,7 @@ function StoreProviderInner({ children, auth }) {
 
   const [hydratedStoreId, setHydratedStoreId] = useState(null);
   const syncChannelRef = useRef(null);
+  const primaryBranchId = activeStore?.branches?.[0]?.id || 'branch_main';
 
   const notifyPeers = useCallback((entity = 'products') => {
     try {
@@ -278,11 +292,14 @@ function StoreProviderInner({ children, auth }) {
       // If store is backed by real Supabase Cloud, flush pending queue first then reconcile authoritatively!
       if (isCloudBackedStore && !cancelled) {
         setCloudSyncStatus('syncing');
-        await flushSyncQueue(storeId, { isDemoStore: false }).catch(() => {});
-        const cloud = await hydrateStoreFromCloud(storeId);
+        const result = await flushSyncQueue(storeId).catch(() => ({ remaining: 1 }));
+        const cloud = result.remaining
+          ? { ok: false, reason: 'ยังมีข้อมูลที่ส่งไม่สำเร็จ เก็บข้อมูลในเครื่องไว้ก่อน' }
+          : await hydrateStoreFromCloud(storeId);
         if (cloud.ok && !cancelled) {
           // One-time safe migration: if this device has real user-added products that never reached Supabase
           // (e.g. created before Migration 003 or with non-UUID IDs), upload them so EVERY device stays identical!
+          let migrationFailed = false;
           const cloudIds = new Set(cloud.products.map((p) => p.id));
           const cloudBarcodes = new Set(
             cloud.products.map((p) => String(p.barcode || '').trim()).filter(Boolean)
@@ -294,8 +311,8 @@ function StoreProviderInner({ children, auth }) {
             const bc = String(p.barcode || '').trim();
             if (bc && cloudBarcodes.has(bc)) return false;
             // Only auto-upload legacy non-UUID items or items explicitly flagged pending sync,
-            // OR when cloud is completely empty on this store (first cloud push)
-            return cloud.products.length === 0 || !isValidUuid(p.id) || p._pendingCloudSync;
+            // An empty cloud result may also mean the last item was intentionally removed.
+            return !isValidUuid(p.id) || p._pendingCloudSync;
           });
 
           if (unsyncedLocalReal.length > 0) {
@@ -317,32 +334,32 @@ function StoreProviderInner({ children, auth }) {
                 setProducts([...migrated, ...cloud.products]);
               }
             } else {
+              migrationFailed = true;
               setProducts([...migrated, ...cloud.products]);
-              setLastSyncError(batchRes.reason || '');
+              for (const product of migrated) {
+                await queueOfflineOperation({storeId,idempotencyKey:generateIdempotencyKey('product'),type:'product_upsert',payload:product});
+              }
+              setCloudSyncStatus('attention');
+              setLastSyncError(batchRes.reason || 'ส่งสินค้าไม่สำเร็จ');
             }
           } else {
             // Authoritative cloud list (even when 0 items — removes ghost/mock INITIAL_PRODUCTS on 2nd device!)
             setProducts(cloud.products);
           }
 
-          // Merge cloud sales with any unsynced local sales (by idempotencyKey)
-          if (cloud.salesHistory.length > 0 || localSales.length === 0) {
-            const cloudKeys = new Set(cloud.salesHistory.map((s) => s.idempotencyKey || s.id));
-            const unsyncedLocalSales = localSales.filter(
-              (s) => s.idempotencyKey && !cloudKeys.has(s.idempotencyKey)
-            );
-            setSalesHistory([...unsyncedLocalSales, ...cloud.salesHistory]);
-          }
+          setSalesHistory(mergeSales(localSales, cloud.salesHistory));
           setExpenses(cloud.expenses);
           if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
-          setLastSyncError('');
-          setCloudSyncStatus('connected');
+          if (!migrationFailed) {
+            setLastSyncError('');
+            setCloudSyncStatus('connected');
+          }
         } else if (!cancelled) {
           setLastSyncError(cloud.reason || 'ดึงข้อมูลจากคลาวด์ไม่สำเร็จ');
           setCloudSyncStatus('attention');
         }
       }
-      setActiveBranchId(activeStore?.branches?.[0]?.id || 'branch_main');
+      setActiveBranchId(primaryBranchId);
       const ops = await listSyncOps(storeId);
       if (!cancelled) {
         setPendingSyncCount(ops.filter((o) => o.status !== 'synced').length);
@@ -354,7 +371,7 @@ function StoreProviderInner({ children, auth }) {
     return () => {
       cancelled = true;
     };
-  }, [storeId, prefix, setupMethod, activeStore?.name, activeStore?.branches, isCloudBackedStore, loadInitialProducts, notifyPeers]);
+  }, [storeId, prefix, setupMethod, activeStore?.name, primaryBranchId, isCloudBackedStore, loadInitialProducts, notifyPeers]);
 
   // Persist tenant bundle to IndexedDB + lightweight localStorage mirror (DEBOUNCED 450ms to prevent mobile UI freeze on every tap!)
   const persistTimerRef = useRef(null);
@@ -430,6 +447,7 @@ function StoreProviderInner({ children, auth }) {
     window.addEventListener('pagehide', flushNow);
     window.addEventListener('beforeunload', flushNow);
     return () => {
+      flushNow();
       window.removeEventListener('pagehide', flushNow);
       window.removeEventListener('beforeunload', flushNow);
     };
@@ -441,15 +459,14 @@ function StoreProviderInner({ children, auth }) {
       isDemoStore: isDemoMode,
       onStatusChange: (st) => setCloudSyncStatus(st),
     });
-    if (isCloudBackedStore) {
+    if (isCloudBackedStore && res.remaining) {
+      setLastSyncError('ยังมีรายการค้าง กรุณาตรวจอินเทอร์เน็ตและลองอีกครั้ง หากยังค้างให้สำรองข้อมูลและแจ้งปัญหา');
+      setCloudSyncStatus(res.offline ? 'offline' : 'attention');
+    } else if (isCloudBackedStore) {
       const cloud = await hydrateStoreFromCloud(storeId);
       if (cloud.ok) {
         setProducts(cloud.products);
-        setSalesHistory((prevLocal) => {
-          const cloudKeys = new Set(cloud.salesHistory.map((s) => s.idempotencyKey || s.id));
-          const unsynced = prevLocal.filter((s) => s.idempotencyKey && !cloudKeys.has(s.idempotencyKey));
-          return [...unsynced, ...cloud.salesHistory];
-        });
+        setSalesHistory(local => mergeSales(local, cloud.salesHistory));
         setExpenses(cloud.expenses);
         if (cloud.onlineOrders.length > 0) setOnlineOrders(cloud.onlineOrders);
         setLastSyncError('');
@@ -548,6 +565,12 @@ function StoreProviderInner({ children, auth }) {
   const resetDemoStore = () => {
     if (!isDemoMode) return false;
     setProducts(INITIAL_PRODUCTS);
+    setSettings({...INITIAL_SETTINGS, shopName:activeStore.name});
+    setShiftHistory([]);
+    setSuppliers(INITIAL_SUPPLIERS);
+    setIncompleteQueue([]);
+    setPromotions([]);
+    setLastImportBatch(null);
     setCart([]);
     setParkedBills([]);
     setSalesHistory([]);
@@ -642,7 +665,7 @@ function StoreProviderInner({ children, auth }) {
           const itemDiscountSatang = item.itemDiscountSatang ?? 0;
           const subtotalSatang = Math.max(
             0,
-            Math.round((unitPriceSatang * Math.round(qty * 1000)) / 1000) - itemDiscountSatang
+            calcLineTotalSatang(unitPriceSatang, qty) - itemDiscountSatang
           );
           return {
             ...item,
@@ -663,7 +686,7 @@ function StoreProviderInner({ children, auth }) {
       prev.map((item) => {
         if (item.cartItemId !== cartItemId) return item;
         const unitPriceSatang = item.unitPriceSatang ?? bahtToSatang(item.sellPrice);
-        const gross = Math.round((unitPriceSatang * Math.round(item.qty * 1000)) / 1000);
+        const gross = calcLineTotalSatang(unitPriceSatang, item.qty);
         const capped = Math.min(gross, discSatang);
         const subtotalSatang = gross - capped;
         return {
@@ -758,6 +781,8 @@ function StoreProviderInner({ children, auth }) {
           }
         : res.sale;
 
+    enrichedSale.trackStock = stockTrackingOn;
+    enrichedSale.localShiftId = activeShift?.id;
     if (!res.duplicate) {
       if (stockTrackingOn) {
         setProducts(res.nextProducts);
@@ -857,17 +882,26 @@ function StoreProviderInner({ children, auth }) {
     setSalesHistory(res.nextSalesHistory);
     if (res.newMovements.length > 0) {
       setStockMovements((prev) => [...res.newMovements, ...prev]);
-      if (isCloudBackedStore) {
-        const touchedIds = new Set(res.newMovements.map((m) => m.productId).filter(Boolean));
-        const touchedProducts = res.nextProducts.filter((p) => touchedIds.has(p.id));
-        if (touchedProducts.length > 0) {
-          upsertCloudStoreProductsBatch(storeId, touchedProducts)
-            .then((r) => {
-              if (r.ok) notifyPeers('products');
-            })
-            .catch(() => {});
-        }
-      }
+    }
+    const original = salesHistory.find(sale => sale.id === saleId);
+    if (activeShift && original.localShiftId === activeShift.id) {
+      const parts = original.payments || [];
+      const paid = method => parts.filter(p => p.method === method).reduce((sum,p)=>sum+p.amountSatang,0);
+      setActiveShift(prev => {
+        if (!prev || prev.id !== original.localShiftId) return prev;
+        const cash = (prev.cashSalesSatang || 0) - paid('cash');
+        const transfer = (prev.promptpaySalesSatang || 0) - paid('transfer') - paid('promptpay');
+        const total = (prev.totalSalesSatang || 0) - original.totalSatang;
+        return {...prev, totalSalesSatang:total, totalSales:satangToBaht(total),
+          cashSalesSatang:cash, cashSales:satangToBaht(cash), promptpaySalesSatang:transfer,
+          promptpaySales:satangToBaht(transfer), billCount:Math.max(0,(prev.billCount || 0)-1)};
+      });
+    }
+    if (isCloudBackedStore) {
+      queueOfflineOperation({
+        storeId, idempotencyKey: generateIdempotencyKey('reversal'), type: 'sale_reversal',
+        payload: { saleKey: original.idempotencyKey, mode, reason, restockItems },
+      }).then(() => triggerSyncNow()).then(() => notifyPeers('sales'));
     }
     return { success: true };
   };
@@ -1154,6 +1188,7 @@ function StoreProviderInner({ children, auth }) {
   };
 
   const updateProductPrice = (productId, newSellPrice, newCostPrice = null) => {
+    if (!hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT)) return false;
     const parsedSell = Number(newSellPrice);
     if (!Number.isFinite(parsedSell) || parsedSell <= 0) return false;
     const existing = productsRef.current.find((p) => p.id === productId);
@@ -1632,8 +1667,7 @@ export function useStore() {
 // Helper for public Online Storefront (/shop/:slug) to read ONLY published items safely
 export async function loadPublicStoreCatalog(storeId) {
   if (isValidUuid(storeId)) {
-    const cloudCatalog = await fetchPublicCloudCatalog(storeId);
-    if (cloudCatalog.length > 0) return cloudCatalog;
+    return fetchPublicCloudCatalog(storeId);
   }
 
   const bundle = await idbGet(`tenant_bundle_${storeId}`);

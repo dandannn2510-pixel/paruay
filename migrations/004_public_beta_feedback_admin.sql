@@ -13,8 +13,7 @@
 --        - `admin_update_ticket()` — update status & internal admin note
 --   4. Safe & idempotent (can be re-run without destroying existing data).
 --
--- AFTER RUNNING THIS FILE, promote your own owner account to Platform Admin:
---   UPDATE public.profiles SET is_platform_admin = TRUE WHERE email = 'your-email@gmail.com';
+-- Assign admin access only by verified auth UUID as described in 005.
 -- ============================================================================
 
 -- 1. Extend support_tickets cleanly

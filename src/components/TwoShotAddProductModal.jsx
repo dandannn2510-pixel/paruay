@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Camera,
   Barcode,
@@ -7,12 +7,10 @@ import {
   X,
   RotateCcw,
   RefreshCw,
-  Key,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { scanBarcodeFromImageFile } from '../utils/barcodeScanner';
-import { analyzeProductWithAI, getActiveGeminiApiKey, checkSharedAiStatus } from '../utils/aiVisionScanner';
-import { AiKeyConfigModal } from './AiKeyConfigModal';
+import { LabelReaderDialog } from './LabelReaderDialog';
 import { compressImageFile } from '../utils/imageUtils';
 import { generateInStoreBarcode } from '../utils/barcode';
 import { playClickSound, playScanBeep, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
@@ -26,15 +24,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
   const { products, categories, addProduct } = useStore();
 
-  // AI Configuration Modal state (shared proxy works out-of-the-box without user key!)
-  const [isAiConfigOpen, setIsAiConfigOpen] = useState(false);
-  const [hasPersonalKey, setHasPersonalKey] = useState(() => Boolean(getActiveGeminiApiKey()));
-  const [sharedAiReady, setSharedAiReady] = useState(false);
-  const [aiEngineUsed, setAiEngineUsed] = useState('');
-
-  useEffect(() => {
-    checkSharedAiStatus().then((st) => setSharedAiReady(Boolean(st?.configured)));
-  }, []);
+  const labelReader = useRef(null);
 
   // Hidden file inputs for snapping photos via device camera or file picker
   const labelInputRef = useRef(null);
@@ -56,7 +46,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
   const [barcode, setBarcode] = useState('');
   const [sellPrice, setSellPrice] = useState('');
   const [costPrice, setCostPrice] = useState('');
-  const [stock, setStock] = useState('10');
+  const [stock, setStock] = useState('0');
   const [unit, setUnit] = useState('ชิ้น');
   const [categoryId, setCategoryId] = useState(categories[0]?.id || 'cat_dry_food');
   const [isWeighted, setIsWeighted] = useState(false);
@@ -70,62 +60,44 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
     playClickSound();
     setLabelStatus('processing');
-    setLabelProgressText('กำลังเตรียมรูปภาพสำหรับ AI...');
+    setLabelProgressText('กำลังเตรียมรูปฉลาก...');
+    setLabelCandidates([]);
 
     try {
       // 1. Compress image to clean, lightweight dataURL for product photo
       const compressedDataUrl = await compressImageFile(file, 600, 0.85);
       setLabelPhoto(compressedDataUrl);
 
-      // 2. Perform product recognition (shared server proxy -> personal key -> local OCR)
+      // 2. Ask permission before sending a photo to the shared service.
       setLabelProgressText('กำลังอ่านชื่อและหมวดหมู่จากรูป...');
-      const aiResult = await analyzeProductWithAI(compressedDataUrl, {
-        onProgress: (p) => {
-          if (p.status) setLabelProgressText(p.status);
-        },
+      const aiResult = await labelReader.current.read(compressedDataUrl, (p) => {
+        if (p.status) setLabelProgressText(p.status);
       });
 
-      if (aiResult && aiResult.name) {
-        setName(aiResult.name);
-        setAiEngineUsed(aiResult.aiEngine || 'local_semantic');
+      setLabelProgressText(aiResult.notice);
+      if (aiResult.name) {
+        setName((value) => value === name ? aiResult.name : value);
         setLabelCandidates(aiResult.candidates || [aiResult.name]);
 
         // Auto-fill category if detected
         if (aiResult.categoryId) {
-          setCategoryId(aiResult.categoryId);
+          setCategoryId((value) => value === categoryId ? aiResult.categoryId : value);
         }
 
         // Auto-fill unit if detected
         if (aiResult.unit) {
-          setUnit(aiResult.unit);
+          setUnit((value) => value === unit ? aiResult.unit : value);
         }
 
         // Auto-fill weighted status if detected
         if (typeof aiResult.isWeighted === 'boolean') {
-          setIsWeighted(aiResult.isWeighted);
-        }
-
-        // Auto-fill suggested retail price if detected and not already set
-        if (aiResult.suggestedPrice && !sellPrice) {
-          setSellPrice(String(aiResult.suggestedPrice));
-        }
-
-        // Auto-fill suggested cost if detected and not already set
-        if (aiResult.suggestedCost && !costPrice) {
-          setCostPrice(String(aiResult.suggestedCost));
-        }
-
-        // Auto-fill barcode if detected in the first photo
-        if (aiResult.barcode && !barcode) {
-          setBarcode(aiResult.barcode);
-          setBarcodeStatus('success');
+          setIsWeighted((value) => value === isWeighted ? aiResult.isWeighted : value);
         }
 
         setLabelStatus('success');
         playScanBeep();
       } else {
-        setLabelStatus('success');
-        setLabelProgressText('AI อ่านข้อความไม่ชัดเจน กรุณากรอกชื่อสินค้าเพิ่มเติม');
+        setLabelStatus('manual');
       }
     } catch (err) {
       console.error('AI Product analysis error:', err);
@@ -219,6 +191,12 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
       image: labelPhoto || null,
     });
 
+    if (!newProd || newProd._duplicate) {
+      playErrorBuzz();
+      setBarcodeStatus('error');
+      setBarcodeErrorMsg(newProd ? 'รหัสนี้มีสินค้าอยู่แล้ว กรุณาตรวจสอบบาร์โค้ด' : 'บัญชีนี้ไม่มีสิทธิ์เพิ่มสินค้า');
+      return;
+    }
     playCashRegisterChime();
 
     if (onProductCreated) {
@@ -230,6 +208,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
+      <LabelReaderDialog ref={labelReader} />
       <div
         className="modal-content two-shot-modal animate-scale-up"
         onClick={(e) => e.stopPropagation()}
@@ -265,15 +244,6 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => setIsAiConfigOpen(true)}
-              title="ตั้งค่าคีย์ AI ส่วนตัว (ปกติไม่ต้องตั้ง)"
-            >
-              <Key size={13} />
-              <span>{hasPersonalKey ? 'คีย์ส่วนตัว' : sharedAiReady ? 'พร้อมใช้ (คีย์กลาง)' : 'ตั้งค่าเพิ่มเติม'}</span>
-            </button>
             <button type="button" className="icon-btn close-btn" onClick={onClose} aria-label="ปิด">
               <X size={20} />
             </button>
@@ -288,12 +258,12 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
             <div className={`shot-card ${labelStatus === 'success' ? 'card-done' : ''}`}>
               <div className="shot-card-header">
                 <span className="shot-number-badge">รูปที่ 1</span>
-                <span className="shot-title">ฉลาก/ตัวสินค้า (AI ดึงชื่อ+หมวด+ราคา)</span>
+                <span className="shot-title">ฉลากสินค้า</span>
               </div>
 
               <div
                 className="shot-preview-area"
-                onClick={() => labelInputRef.current?.click()}
+                onClick={() => labelStatus !== 'processing' && labelInputRef.current?.click()}
                 title="กดเพื่อเปิดกล้องถ่ายฉลากสินค้า"
               >
                 {labelPhoto ? (
@@ -302,6 +272,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                     <button
                       type="button"
                       className="btn-retake-photo"
+                      disabled={labelStatus === 'processing'}
                       onClick={(e) => {
                         e.stopPropagation();
                         labelInputRef.current?.click();
@@ -331,19 +302,16 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                   </div>
                 )}
                 {labelStatus === 'success' && (
-                  <div className="status-pill status-success flex items-center justify-between w-full">
+                  <div className="status-pill status-success flex items-center justify-between w-full" style={{ whiteSpace: 'normal' }}>
                     <div className="flex items-center gap-1.5 min-w-0">
                       <CheckCircle2 size={13} className="shrink-0" />
-                      <span className="truncate">
-                        {aiEngineUsed === 'gemini_shared' || aiEngineUsed === 'gemini'
-                          ? 'อ่านชื่อและหมวดหมู่สินค้าแล้ว'
-                          : 'อ่านข้อความจากฉลากแล้ว (ตรวจสอบชื่ออีกครั้ง)'}
-                      </span>
+                      <span>{labelProgressText}</span>
                     </div>
                   </div>
                 )}
+                {labelStatus === 'manual' && <span className="text-xs text-muted">{labelProgressText}</span>}
                 {labelStatus === 'error' && (
-                  <div className="status-pill status-error">
+                  <div className="status-pill status-error" style={{ whiteSpace: 'normal' }}>
                     <AlertCircle size={13} />
                     <span>{labelProgressText}</span>
                   </div>
@@ -407,7 +375,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                   </div>
                 )}
                 {barcodeStatus === 'error' && (
-                  <div className="status-pill status-error">
+                  <div className="status-pill status-error" style={{ whiteSpace: 'normal' }}>
                     <AlertCircle size={13} />
                     <span>{barcodeErrorMsg}</span>
                   </div>
@@ -425,7 +393,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
             <div className="form-group mb-2">
               <div className="flex items-center justify-between mb-1">
                 <label className="form-label font-bold text-sm mb-0">
-                  1. ชื่อสินค้า (ได้จากรูปที่ 1): *
+                  1. ชื่อสินค้า *
                 </label>
                 {name && <span className="text-xs text-success font-medium">✓ มีชื่อแล้ว</span>}
               </div>
@@ -499,8 +467,8 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                 <div className="big-input-wrapper">
                   <input
                     type="number"
-                    step="0.25"
-                    min="0.25"
+                    step="0.01"
+                    min="0.01"
                     className="form-control big-number-input highlight-cash"
                     placeholder="0.00"
                     value={sellPrice}
@@ -516,7 +484,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                 <div className="big-input-wrapper">
                   <input
                     type="number"
-                    step="0.25"
+                    step="0.01"
                     min="0"
                     className="form-control"
                     placeholder="0.00"
@@ -551,6 +519,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
                   <input
                     type="number"
                     min="0"
+                    step={isWeighted ? '0.001' : '1'}
                     className="form-control form-control-sm"
                     value={stock}
                     onChange={(e) => setStock(e.target.value)}
@@ -594,7 +563,7 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
               <button
                 type="submit"
                 className="btn btn-success btn-large flex-1 font-bold"
-                disabled={!name.trim() || !sellPrice}
+                disabled={!name.trim() || !sellPrice || barcodeStatus === 'processing'}
               >
                 <CheckCircle2 size={20} />
                 <span>บันทึกสินค้าใหม่ทันที</span>
@@ -604,12 +573,6 @@ function TwoShotAddProductModalInner({ onClose, onProductCreated }) {
         </div>
       </div>
 
-      {/* Google Gemini AI Vision Configuration Modal */}
-      <AiKeyConfigModal
-        isOpen={isAiConfigOpen}
-        onClose={() => setIsAiConfigOpen(false)}
-        onKeySaved={(k) => setHasPersonalKey(Boolean(k))}
-      />
     </div>
   );
 }

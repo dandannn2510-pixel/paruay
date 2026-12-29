@@ -1,137 +1,64 @@
-/**
- * adminService.js
- * Platform Admin API client (Least Privilege).
- * Calls PostgreSQL `SECURITY DEFINER` RPCs from Migration 004:
- *   - admin_get_overview()
- *   - admin_list_tickets()
- *   - admin_update_ticket()
- * Also probes live Vercel shared AI proxy health (/api/ai-analyze).
- */
+import { getSupabaseClient, getSupabaseConfig } from '../utils/supabase.js';
 
-import { getSupabaseClient } from '../utils/supabase.js';
-import { listLocalFeedbackTickets, updateLocalFeedbackTicket } from './feedbackService.js';
-
-export async function fetchAdminOverview() {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return { ok: false, reason: 'no_supabase', data: null };
+// The server checks auth.uid() and the verified profile on every call. Only
+// the platform project may receive operator notes or supply inbox data.
+async function adminRpc(userId, name, args, signal) {
+  const config = getSupabaseConfig();
+  if (!config.configured || config.url !== import.meta.env.VITE_SUPABASE_URL?.trim()) {
+    throw new Error('โปรดใช้ฐานข้อมูลกลางของพารวยเพื่อดูข้อมูลผู้ทดลองใช้');
   }
-  try {
-    const { data, error } = await supabase.rpc('admin_get_overview');
-    if (error) {
-      return { ok: false, reason: error.message, data: null };
-    }
-    return { ok: true, data };
-  } catch (err) {
-    return { ok: false, reason: err?.message || 'rpc_error', data: null };
+  const client = getSupabaseClient();
+  const session = await client?.auth.getSession();
+  if (!userId || session?.data?.session?.user?.id !== userId) {
+    throw new Error('กรุณาเข้าสู่ระบบใหม่ด้วยบัญชีผู้ดูแลที่ยืนยันอีเมลแล้ว');
   }
+  const query = client.rpc(name, args);
+  if (signal) query.abortSignal(signal);
+  else if (globalThis.AbortSignal?.timeout) query.abortSignal(AbortSignal.timeout(15000));
+  const { data, error } = await query;
+  if (!error && data) return data;
+  if (error?.code === 'P0002') throw new Error('เรื่องนี้ถูกแก้ไขแล้ว กรุณาโหลดข้อมูลใหม่ก่อนบันทึกอีกครั้ง');
+  if (['42501', 'PGRST301'].includes(error?.code)) throw new Error('กรุณาตรวจสิทธิ์ผู้ดูแลและยืนยันอีเมลก่อนเข้าใช้งาน');
+  if (error?.code === 'PGRST202') throw new Error('ยังไม่พบฟังก์ชันผู้ดูแล กรุณาติดตั้งฐานข้อมูลรุ่น 005');
+  throw new Error('ติดต่อระบบกลางไม่ได้ กรุณาตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง');
 }
 
-export async function fetchAdminTickets() {
-  const localTickets = listLocalFeedbackTickets();
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    return { ok: true, source: 'local', tickets: localTickets, reason: '' };
-  }
-  try {
-    const { data, error } = await supabase.rpc('admin_list_tickets');
-    if (error) {
-      // Fallback: direct RLS query if RPC not yet deployed
-      const direct = await supabase
-        .from('support_tickets')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(200);
-      if (direct.error) {
-        return {
-          ok: false,
-          source: 'local',
-          tickets: localTickets,
-          reason: error.message || direct.error.message,
-        };
-      }
-      return {
-        ok: true,
-        source: 'cloud',
-        tickets: [...(direct.data || []), ...localTickets.filter((t) => !t.syncedToCloud)],
-        reason: '',
-      };
-    }
+export const fetchAdminOverview = (userId, signal) =>
+  adminRpc(userId, 'admin_beta_overview', {}, signal);
 
-    return {
-      ok: true,
-      source: 'cloud',
-      tickets: [...(data || []), ...localTickets.filter((t) => !t.syncedToCloud)],
-      reason: '',
-    };
-  } catch (err) {
-    return { ok: false, source: 'local', tickets: localTickets, reason: err?.message || 'fetch_error' };
-  }
+export const fetchAdminTickets = (userId, filters, signal) =>
+  adminRpc(userId, 'admin_beta_inbox', {
+    p_search: filters.search,
+    p_status: filters.status,
+    p_type: filters.type,
+    p_priority: filters.priority,
+    p_page: filters.page,
+  }, signal);
+
+export const updateAdminTicket = (userId, ticket, status, note) =>
+  adminRpc(userId, 'admin_save_ticket', {
+    p_ticket_id: ticket.id,
+    p_status: status,
+    p_admin_note: note,
+    p_expected_updated_at: ticket.updated_at,
+  });
+
+export async function checkSystemServicesHealth(userId, signal) {
+  const [proxy, usage] = await Promise.allSettled([
+    fetch('/api/ai-analyze', { cache: 'no-store', signal }).then(res => res.ok ? res.json() : null),
+    adminRpc(userId, 'beta_ai_usage_today', {}, signal),
+  ]);
+  return { proxy: proxy.value, usage: usage.value };
 }
 
-export async function updateAdminTicket(ticketId, status, adminNote = '') {
-  if (String(ticketId || '').startsWith('local_')) {
-    updateLocalFeedbackTicket(ticketId, {
-      status,
-      admin_note: adminNote,
-      updated_at: new Date().toISOString(),
-    });
-    return { ok: true, source: 'local' };
-  }
-
-  const supabase = getSupabaseClient();
-  if (!supabase) return { ok: false, reason: 'no_supabase' };
-
-  try {
-    const { error } = await supabase.rpc('admin_update_ticket', {
-      p_ticket_id: ticketId,
-      p_status: status,
-      p_admin_note: adminNote,
-    });
-    if (error) {
-      return { ok: false, reason: error.message };
-    }
-    return { ok: true, source: 'cloud' };
-  } catch (err) {
-    return { ok: false, reason: err?.message || 'update_error' };
-  }
-}
-
-export async function checkSystemServicesHealth() {
-  const result = {
-    supabase: { ok: false, label: 'ยังไม่เชื่อมต่อ' },
-    aiProxy: { ok: false, configured: false, label: 'ยังไม่ได้ตั้งค่า' },
+// Spreadsheet applications may execute cells starting with a formula prefix.
+export function ticketsCsv(tickets) {
+  const escape = value => {
+    const raw = String(value ?? '');
+    const safe = /^[\s\p{Cc}\p{Cf}]*[=+@-]/u.test(raw) ? "'" + raw : raw;
+    return '"' + safe.replaceAll('"', '""') + '"';
   };
-
-  const supabase = getSupabaseClient();
-  if (supabase) {
-    const started = performance.now();
-    try {
-      const { error } = await supabase.from('system_health').select('id').limit(1);
-      const ms = Math.round(performance.now() - started);
-      if (!error) {
-        result.supabase = { ok: true, latencyMs: ms, label: `ปกติ (${ms} ms)` };
-      } else {
-        result.supabase = { ok: false, label: error.message };
-      }
-    } catch {
-      result.supabase = { ok: false, label: 'เชื่อมต่อไม่ได้' };
-    }
-  }
-
-  try {
-    const res = await fetch('/api/ai-analyze', { method: 'GET' });
-    if (res.ok) {
-      const json = await res.json();
-      result.aiProxy = json.configured
-        ? { ok: true, configured: true, label: `เปิดใช้งานคีย์กลางแล้ว (${json.rateLimitPerMin}/นาที)` }
-        : { ok: false, configured: false, label: 'ยังไม่ได้ใส่ GEMINI_API_KEY บน Vercel' };
-    } else {
-      result.aiProxy = { ok: false, configured: false, label: `HTTP ${res.status}` };
-    }
-  } catch {
-    result.aiProxy = { ok: false, configured: false, label: 'รันนอก Vercel (โหมดพัฒนา)' };
-  }
-
-  return result;
+  const fields = ['id', 'created_at', 'status', 'ticket_type', 'severity', 'subject', 'message', 'page_path', 'app_version'];
+  const rows = tickets.map(ticket => fields.map(key => escape(ticket[key])).join(','));
+  return '\uFEFF' + [fields.join(','), ...rows].join('\r\n');
 }

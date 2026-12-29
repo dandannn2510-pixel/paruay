@@ -35,7 +35,7 @@ export const INITIAL_PRODUCTS = [
     barcode: '2000000000010',
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1607623814075-e51df1bdc82f?w=400&q=80',
+    image: '/goods/pork.svg',
     active: true,
   },
   {
@@ -54,7 +54,7 @@ export const INITIAL_PRODUCTS = [
     barcode: '2000000000027',
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1588168333986-5078d3ae3976?w=400&q=80',
+    image: '/goods/mince.svg',
     active: true,
   },
   {
@@ -73,7 +73,7 @@ export const INITIAL_PRODUCTS = [
     barcode: '2000000000034',
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1604503468506-a8da13d82791?w=400&q=80',
+    image: '/goods/chicken.svg',
     active: true,
   },
   {
@@ -92,7 +92,7 @@ export const INITIAL_PRODUCTS = [
     barcode: '2000000000041',
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1540420773420-3366772f4999?w=400&q=80',
+    image: '/goods/greens.svg',
     active: true,
   },
   {
@@ -110,7 +110,7 @@ export const INITIAL_PRODUCTS = [
     stock: 11.2,
     barcode: '2000000000058',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1594282486552-05b4d80fbb9f?w=400&q=80',
+    image: '/goods/cabbage.svg',
     active: true,
   },
   {
@@ -128,7 +128,7 @@ export const INITIAL_PRODUCTS = [
     stock: 2.3,
     barcode: '2000000000072',
     publishOnline: false,
-    image: 'https://images.unsplash.com/photo-1588252303782-cb80119abd6d?w=400&q=80',
+    image: '/goods/chilli.svg',
     active: true,
   },
   {
@@ -150,7 +150,7 @@ export const INITIAL_PRODUCTS = [
     ],
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1582722872445-44dc5f7e3c8f?w=400&q=80',
+    image: '/goods/eggs.svg',
     active: true,
   },
   {
@@ -168,7 +168,7 @@ export const INITIAL_PRODUCTS = [
     barcode: '2000000000102',
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400&q=80',
+    image: '/goods/rice.svg',
     active: true,
   },
   {
@@ -185,7 +185,7 @@ export const INITIAL_PRODUCTS = [
     stock: 22,
     barcode: '2000000000126',
     publishOnline: true,
-    image: '',
+    image: '/goods/sugar.svg',
     active: true,
   },
   {
@@ -202,7 +202,7 @@ export const INITIAL_PRODUCTS = [
     stock: 14,
     barcode: '2000000000133',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?w=400&q=80',
+    image: '/goods/oil.svg',
     active: true,
   },
   {
@@ -223,7 +223,7 @@ export const INITIAL_PRODUCTS = [
     ],
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1612927601601-6638404737ce?w=400&q=80',
+    image: '/goods/noodle.svg',
     active: true,
   },
   {
@@ -244,7 +244,7 @@ export const INITIAL_PRODUCTS = [
     ],
     isBestSeller: true,
     publishOnline: true,
-    image: '',
+    image: '/goods/water.svg',
     active: true,
   },
   {
@@ -265,7 +265,7 @@ export const INITIAL_PRODUCTS = [
     ],
     isBestSeller: true,
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400&q=80',
+    image: '/goods/can.svg',
     active: true,
   },
   {
@@ -282,7 +282,7 @@ export const INITIAL_PRODUCTS = [
     stock: 18,
     barcode: '2000000000201',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1566478989037-eec170784d0b?w=400&q=80',
+    image: '/goods/chips.svg',
     active: true,
   },
   {
@@ -299,7 +299,7 @@ export const INITIAL_PRODUCTS = [
     stock: 28,
     barcode: '2000000000218',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1534483509719-3feaee7c30da?w=400&q=80',
+    image: '/goods/fish.svg',
     active: true,
   },
   {
@@ -316,7 +316,7 @@ export const INITIAL_PRODUCTS = [
     stock: 15,
     barcode: '2000000000225',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1600857544200-b2f666a9a2ec?w=400&q=80',
+    image: '/goods/sauce.svg',
     active: true,
   },
   {
@@ -333,7 +333,7 @@ export const INITIAL_PRODUCTS = [
     stock: 9,
     barcode: '2000000000232',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1610557892470-55d9e80c0bce?w=400&q=80',
+    image: '/goods/powder.svg',
     active: true,
   },
   {
@@ -350,7 +350,7 @@ export const INITIAL_PRODUCTS = [
     stock: 3, // Low stock example
     barcode: '2000000000249',
     publishOnline: true,
-    image: 'https://images.unsplash.com/photo-1585421514738-01798e348b17?w=400&q=80',
+    image: '/goods/soap.svg',
     active: true,
   },
 ];
@@ -361,7 +361,7 @@ export const INITIAL_SETTINGS = {
   shopAddress: '',
   shopPhone: '',
   promptpayId: '',
-  permanentQrImage: '/qr-promptpay.png',
+  permanentQrImage: '',
   logo: '/logo.png',
   adminPinHash: '', // SHA-256 salted hash — never plain text
   soundEnabled: true,

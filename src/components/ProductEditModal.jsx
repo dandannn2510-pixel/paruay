@@ -13,16 +13,13 @@ import {
   Scale,
   RefreshCw,
   Plus,
-  Minus,
-  Check,
   EyeOff,
-  Eye,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { compressImageFile, getProductPhotoUrl } from '../utils/imageUtils';
+import { compressImageFile } from '../utils/imageUtils';
 import { generateInStoreBarcode } from '../utils/barcode';
-import { analyzeProductWithAI } from '../utils/aiVisionScanner';
+import { LabelReaderDialog } from './LabelReaderDialog';
 import { PRODUCT_IMAGE_PRESETS, FALLBACK_IMAGE_BY_CATEGORY } from '../data/productPresets';
 import { CameraScannerModal } from './CameraScannerModal';
 import {
@@ -34,7 +31,7 @@ import {
 
 export function ProductEditModal(props) {
   if (!props.isOpen || !props.product) return null;
-  return <ProductEditModalInner {...props} />;
+  return <ProductEditModalInner key={props.product.id} {...props} />;
 }
 
 function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
@@ -70,6 +67,8 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
   const [currentImage, setCurrentImage] = useState(product.image || '');
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isAiAnalyzing, setIsAiAnalyzing] = useState(false);
+  const labelReader = useRef(null);
+  const [labelNotice, setLabelNotice] = useState('');
   const [showPresetGallery, setShowPresetGallery] = useState(false);
   const [presetCategory, setPresetCategory] = useState('all');
 
@@ -166,19 +165,15 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
     playClickSound();
     setIsAiAnalyzing(true);
     try {
-      const res = await analyzeProductWithAI(targetImg);
-      if (res && res.name) {
-        setName(res.name);
-        if (res.categoryId) setCategoryId(res.categoryId);
-        if (res.unit) setUnit(res.unit);
-        if (typeof res.isWeighted === 'boolean') setIsWeighted(res.isWeighted);
-        if (res.suggestedPrice && (!sellPrice || parseFloat(sellPrice) === 0)) {
-          setSellPrice(String(res.suggestedPrice));
-        }
+      const res = await labelReader.current.read(targetImg);
+      setLabelNotice(res.notice);
+      if (res.name) {
+        setName((value) => value === name ? res.name : value);
+        if (res.categoryId) setCategoryId((value) => value === categoryId ? res.categoryId : value);
         playScanBeep();
       }
-    } catch (err) {
-      console.warn('AI recognition error in ProductEditModal:', err);
+    } catch {
+      setLabelNotice('อ่านรูปไม่ได้ กรุณาพิมพ์ชื่อสินค้าเอง');
     } finally {
       setIsAiAnalyzing(false);
     }
@@ -188,7 +183,7 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
   const handleQuickStockStep = (delta) => {
     playClickSound();
     const current = parseFloat(newStockInput) || 0;
-    const nextVal = Math.max(0, Number((current + delta).toFixed(3)));
+    const nextVal = Math.max(0, Number((current + delta).toFixed(4).replace(/0$/, '')));
     setNewStockInput(String(nextVal));
   };
 
@@ -292,6 +287,7 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
+      <LabelReaderDialog ref={labelReader} />
       <div
         className="modal-content product-edit-modal animate-scale-up"
         onClick={(e) => e.stopPropagation()}
@@ -448,18 +444,19 @@ function ProductEditModalInner({ product, onClose, onSaveSuccess }) {
                   <span>{showPresetGallery ? 'ปิดคลังรูปภาพ' : 'เลือกรูปสำเร็จรูป (22+)'}</span>
                 </button>
 
-                {currentImage && (
+                {typeof currentImage === 'string' && currentImage.startsWith('data:image/') && (
                   <button
                     type="button"
                     className="btn btn-outline-primary btn-sm photo-action-btn font-bold"
                     onClick={() => handleAiRecognizeFromImage()}
                     disabled={isAiAnalyzing}
-                    title="ให้ AI ช่วยอ่านฉลากเพื่ออัปเดตชื่อและหมวดหมู่จากรูปนี้"
+                    title="อ่านฉลากเพื่ออัปเดตชื่อและหมวดหมู่จากรูปนี้"
                   >
                     <Sparkles size={15} />
-                    <span>{isAiAnalyzing ? 'AI กำลังอ่านรูป...' : 'ให้ AI ตั้งชื่อจากรูปนี้'}</span>
+                    <span>{isAiAnalyzing ? 'กำลังอ่านรูป...' : 'อ่านชื่อจากฉลาก'}</span>
                   </button>
                 )}
+                {labelNotice && <p className="text-xs" role="status">{labelNotice}</p>}
 
                 {currentImage && (
                   <button

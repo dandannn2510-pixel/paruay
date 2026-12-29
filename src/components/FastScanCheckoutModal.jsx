@@ -29,7 +29,7 @@ import {
   resetCameraZoomAndFocus,
 } from '../utils/liveFrameDecoder';
 import { lookupBarcodeWaterfall } from '../services/productHub';
-import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
+import { LabelReaderDialog } from './LabelReaderDialog';
 import { bahtToSatang, formatBaht, satangToBaht } from '../utils/money';
 import { playScanBeep, playErrorBuzz, playClickSound, unlockAudio } from '../utils/sound';
 import { isVoiceInputSupported, startThaiVoiceInput } from '../utils/voiceInput';
@@ -101,6 +101,8 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
   const [quickAddMode, setQuickAddMode] = useState('new'); // 'new' | 'link' (ผูกหลายกลิ่น/รสเข้าสินค้าเดิม!)
   const [linkSearch, setLinkSearch] = useState('');
   const [aiReadingPhoto, setAiReadingPhoto] = useState(false);
+  const labelReader = useRef(null);
+  const lookupVersion = useRef(0);
   const aiPhotoInputRef = useRef(null);
   const [isListeningVoice, setIsListeningVoice] = useState(false);
   const voiceSupported = isVoiceInputSupported();
@@ -258,6 +260,8 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
         try { navigator.vibrate([60, 40, 60]); } catch { /* ignore */ }
       }
 
+      const version = ++lookupVersion.current;
+      setAiReadingPhoto(false);
       setQuickAddBarcode(code);
       setQuickAddName('');
       setQuickAddPrice('');
@@ -272,9 +276,9 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
 
       try {
         const found = await lookupBarcodeWaterfall(code, products, { allowExternalApi: true });
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || version !== lookupVersion.current) return;
         if (found.found && found.globalProduct) {
-          setQuickAddName(found.globalProduct.productNameTh || '');
+          setQuickAddName((typed) => typed || found.globalProduct.productNameTh || '');
           setQuickAddImage(found.globalProduct.imageUrl || '');
           setQuickAddSourceNote(`ดึงชื่ออัตโนมัติจาก ${found.sourceLabel}`);
         } else {
@@ -283,7 +287,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
       } catch {
         // ignore offline
       } finally {
-        if (isMountedRef.current) setQuickAddLoading(false);
+        if (isMountedRef.current && version === lookupVersion.current) setQuickAddLoading(false);
       }
     },
     [products, addToCart]
@@ -453,29 +457,19 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
   const handleAiPhotoRead = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const version = ++lookupVersion.current;
+    setQuickAddLoading(false);
     setAiReadingPhoto(true);
-    setQuickAddSourceNote(
-      getActiveGeminiApiKey()
-        ? 'AI Gemini กำลังอ่านชื่อสินค้าจากรูป...'
-        : 'กำลังอ่านชื่อสินค้าจากรูปด้วย OCR ออฟไลน์...'
-    );
+    setQuickAddSourceNote('กำลังอ่านชื่อสินค้าจากรูป…');
     try {
-      const res = await analyzeProductWithAI(file);
-      if (!isMountedRef.current) return;
-      if (res?.name && !res.name.includes('โปรดระบุชื่อ')) {
-        setQuickAddName(res.name);
-        setQuickAddSourceNote(
-          res.aiEngine === 'gemini'
-            ? 'AI Gemini อ่านชื่อสินค้าให้แล้ว — แตะราคาขายด้านบนได้เลย!'
-            : 'อ่านชื่อจากฉลากด้วย OCR แล้ว (ใส่ Gemini API Key ในตั้งค่าร้านเพื่อความแม่นยำสูงสุด)'
-        );
-      } else {
-        setQuickAddSourceNote('อ่านชื่อจากภาพไม่ชัดเจน พิมพ์สั้นๆ หรือกดปุ่มราคาได้เลย');
-      }
+      const res = await labelReader.current.read(file);
+      if (!isMountedRef.current || version !== lookupVersion.current) return;
+      if (res.name) setQuickAddName((value) => value === quickAddName ? res.name : value);
+      setQuickAddSourceNote(res.notice);
     } catch {
-      if (isMountedRef.current) setQuickAddSourceNote('อ่านรูปไม่สำเร็จ แตะราคาขายได้เลย');
+      if (isMountedRef.current && version === lookupVersion.current) setQuickAddSourceNote('อ่านรูปไม่สำเร็จ แตะราคาขายได้เลย');
     } finally {
-      if (isMountedRef.current) setAiReadingPhoto(false);
+      if (isMountedRef.current && version === lookupVersion.current) setAiReadingPhoto(false);
       if (e.target) e.target.value = '';
     }
   };
@@ -543,6 +537,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
+      {quickAddBarcode && <LabelReaderDialog ref={labelReader} />}
       <div
         className="modal-content fast-scan-modal animate-scale-up"
         onClick={(e) => e.stopPropagation()}
@@ -835,10 +830,10 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
                         className="btn btn-secondary btn-sm"
                         disabled={aiReadingPhoto}
                         onClick={() => aiPhotoInputRef.current?.click()}
-                        title="ถ่ายรูปหน้าซอง/ขวดให้ AI อ่านชื่อสินค้าอัตโนมัติ"
+                        title="ถ่ายรูปหน้าซองหรือขวดเพื่ออ่านชื่อสินค้า"
                       >
                         <Sparkles size={14} />
-                        <span>{aiReadingPhoto ? 'กำลังอ่าน...' : 'AI อ่านรูป'}</span>
+                        <span>{aiReadingPhoto ? 'กำลังอ่าน...' : 'อ่านฉลาก'}</span>
                       </button>
                       {voiceSupported && (
                         <button
@@ -1018,7 +1013,7 @@ function FastScanCheckoutModalInner({ onClose, onProceedToPayment }) {
                           </button>
                         </div>
                       ) : (
-                        <span className="text-xs font-mono">{Number(item.qty).toFixed(3)} กก.</span>
+                        <span className="text-xs font-mono">{Number(item.qty).toFixed(4).replace(/0$/, '')} กก.</span>
                       )}
                       <strong className="font-mono text-base" style={{ minWidth: 74, textAlign: 'right' }}>
                         {formatBaht(satangToBaht(item.subtotalSatang ?? bahtToSatang(item.subtotal)))}

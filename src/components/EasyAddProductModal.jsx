@@ -9,7 +9,6 @@ import {
   X,
   Scale,
   Package,
-  Sparkles,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { generateInStoreBarcode } from '../utils/barcode';
@@ -34,10 +33,10 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
   const [costPrice, setCostPrice] = useState('');
   const [isWeighted, setIsWeighted] = useState(false);
   const [unit, setUnit] = useState('ชิ้น');
-  const [stock, setStock] = useState('10');
+  const [stock, setStock] = useState('0');
   const [categoryId, setCategoryId] = useState('cat_dry_food');
   const [barcode, setBarcode] = useState(defaultBarcode || generateInStoreBarcode(products.length + 1));
-  const [image, setImage] = useState(PRODUCT_IMAGE_PRESETS[0].url);
+  const [image, setImage] = useState('/goods/bag.svg');
 
   // File input
   const fileInputRef = useRef(null);
@@ -74,11 +73,9 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
     if (weighted) {
       setUnit('กก.');
       setCategoryId('cat_fresh');
-      setImage(PRODUCT_IMAGE_PRESETS[0].url); // Fresh meat preset
     } else {
       setUnit('ชิ้น');
       setCategoryId('cat_dry_food');
-      setImage(PRODUCT_IMAGE_PRESETS[12].url); // Dry food preset
     }
   };
 
@@ -187,18 +184,18 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
               title="เปลี่ยนไปใช้ระบบถ่ายรูป 2 ช็อต (ถ่าย 1 รูปฉลาก + 1 รูปบาร์โค้ด)"
             >
               <div className="flex items-center gap-2">
-                <Sparkles size={18} className="text-purple-600 animate-pulse" />
+                <Camera size={18} />
                 <div>
                   <div className="text-xs font-bold text-gray-800">
-                    📸 แนะนำ: ถ่ายรูป 2 ช็อต (AI ด่วน)
+                    ถ่ายฉลากและบาร์โค้ดแทนการพิมพ์
                   </div>
                   <div className="text-xs text-gray-500">
-                    1. ถ่ายฉลาก (ได้ชื่อ+รูป) + 2. ถ่ายบาร์โค้ด (ได้รหัส)
+                    ตรวจชื่อและรหัสที่อ่านได้ก่อนบันทึก
                   </div>
                 </div>
               </div>
               <span className="btn btn-xs btn-primary font-bold">
-                เปิดกล้อง ➔
+                ถ่ายรูป
               </span>
             </div>
           )}
@@ -294,7 +291,7 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
                   alt="ภาพสินค้า"
                   className="preview-img-square"
                   onError={(e) => {
-                    e.currentTarget.src = PRODUCT_IMAGE_PRESETS[0].url;
+                    e.currentTarget.src = '/goods/bag.svg';
                   }}
                 />
               </div>
@@ -354,7 +351,7 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
           {/* 4. Barcode & Initial Stock */}
           <div className="form-group mb-4">
             <div className="flex items-center justify-between mb-1">
-              <label className="form-label font-bold mb-0">5. รหัสบาร์โค้ดสินค้า:</label>
+              <label className="form-label font-bold mb-0">5. บาร์โค้ดและจำนวนในร้าน</label>
               <div className="flex gap-1">
                 <button
                   type="button"
@@ -424,7 +421,7 @@ function EasyAddProductModalInner({ onClose, defaultBarcode = '', onOpenTwoShot 
                     value={stock}
                     onChange={(e) => setStock(e.target.value)}
                     placeholder="สต็อก"
-                    title="จำนวนสต็อก"
+                    aria-label="จำนวนสต็อก" title="จำนวนสต็อก"
                   />
                 </div>
               )}

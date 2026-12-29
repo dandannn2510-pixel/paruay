@@ -16,8 +16,8 @@ let lastUrl = '';
 let lastKey = '';
 
 export function getSupabaseConfig(customUrl = null, customKey = null) {
-  const envUrl = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_SUPABASE_URL : '';
-  const envKey = typeof import.meta !== 'undefined' ? import.meta.env?.VITE_SUPABASE_ANON_KEY : '';
+  const envUrl = import.meta.env ? import.meta.env.VITE_SUPABASE_URL : '';
+  const envKey = import.meta.env ? import.meta.env.VITE_SUPABASE_ANON_KEY : '';
 
   let storedUrl = '';
   let storedKey = '';
@@ -30,6 +30,10 @@ export function getSupabaseConfig(customUrl = null, customKey = null) {
     // Ignore storage restriction
   }
 
+  if (storedUrl.trim().replace(/\/+$/, '') === 'https://zyyizjwlpzplqpfnaqtn.supabase.co') {
+    storedUrl = '';
+    storedKey = '';
+  }
   const url = String(customUrl || storedUrl || envUrl || '').trim();
   const key = String(customKey || storedKey || envKey || '').trim();
 

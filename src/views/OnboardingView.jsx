@@ -234,7 +234,7 @@ export function OnboardingView({ onComplete }) {
               </div>
               <div className="summary-row">
                 <span>การใช้งาน</span>
-                <strong>เวอร์ชันทดลองใช้ฟรี (เปิดครบทุกฟังก์ชัน ส่งออกข้อมูลได้ตลอด)</strong>
+                <strong>เวอร์ชันทดลองใช้ฟรี · เจอจุดที่ใช้ยาก กดแจ้งปัญหาได้เลย</strong>
               </div>
             </div>
 

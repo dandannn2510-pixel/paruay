@@ -10,7 +10,7 @@ import {
   Upload,
   Download,
   Cloud,
-  Key,
+  ScanText,
   Users,
   GitBranch,
   CreditCard,
@@ -20,14 +20,9 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useAuth } from '../context/AuthContext';
-import {
-  getActiveGeminiApiKey,
-  setStoredGeminiApiKey,
-  testGeminiApiKey,
-} from '../utils/aiVisionScanner';
 import { ROLES, ROLE_LABELS_TH } from '../utils/rbac';
 import { PAYMENT_GATEWAY_STATUS } from '../utils/plans';
-import { playClickSound, playCashRegisterChime, playErrorBuzz } from '../utils/sound';
+import { playClickSound, playCashRegisterChime } from '../utils/sound';
 
 export function SettingsView({ onOpenFeedback }) {
   const {
@@ -37,8 +32,6 @@ export function SettingsView({ onOpenFeedback }) {
     cloudSyncStatus,
     pendingSyncCount,
     triggerSyncNow,
-    connectSupabase,
-    disconnectSupabase,
     setAdminPin,
     exportStoreBackup,
     restoreStoreBackup,
@@ -67,22 +60,17 @@ export function SettingsView({ onOpenFeedback }) {
     setShopPhone(settings.shopPhone || '');
     setLineId(activeStore?.lineId || '');
   }, [activeStore?.id, activeStore?.name, activeStore?.lineId, settings.shopName, settings.shopTagline, settings.shopPhone]);
-  const [permanentQrImage, setPermanentQrImage] = useState(settings.permanentQrImage || '/qr-promptpay.png');
+  const [permanentQrImage, setPermanentQrImage] = useState(settings.permanentQrImage?.startsWith('data:image/') ? settings.permanentQrImage : '');
   const [newPinInput, setNewPinInput] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled ?? true);
   const [allowNegativeStock, setAllowNegativeStock] = useState(settings.allowNegativeStock !== false);
   const [stockTrackingEnabled, setStockTrackingEnabled] = useState(settings.stockTrackingEnabled !== false);
 
-  // Gemini AI key (opt-in only, never hardcoded)
-  const [geminiKey, setGeminiKey] = useState(() => getActiveGeminiApiKey());
-  const [isTestingGemini, setIsTestingGemini] = useState(false);
-  const [geminiStatus, setGeminiStatus] = useState('');
-
-  // Cloud DB state
-  const [cloudUrl, setCloudUrl] = useState(() => localStorage.getItem('paruay_supabase_url') || '');
-  const [cloudKey, setCloudKey] = useState(() => localStorage.getItem('paruay_supabase_anon_key') || '');
-  const [cloudMsg, setCloudMsg] = useState('');
-  const [isConnectingCloud, setIsConnectingCloud] = useState(false);
+  // Old versions optionally saved a private key. Never use or show its value.
+  const [hasOldKey, setHasOldKey] = useState(() => {
+    try { return Boolean(localStorage.getItem('paruay_gemini_api_key')); }
+    catch { return false; }
+  });
 
   // Staff & Branch forms
   const [staffEmail, setStaffEmail] = useState('');
@@ -146,35 +134,8 @@ export function SettingsView({ onOpenFeedback }) {
       }
       setNewPinInput('');
     }
-    setStoredGeminiApiKey(geminiKey.trim());
     playCashRegisterChime();
     notify('บันทึกแล้ว');
-  };
-
-  const handleConnectCloud = async () => {
-    setCloudMsg('');
-    setIsConnectingCloud(true);
-    const res = await connectSupabase(cloudUrl.trim(), cloudKey.trim());
-    setIsConnectingCloud(false);
-    if (res.success) {
-      notify('เชื่อมต่อฐานข้อมูลคลาวด์สำเร็จ');
-    } else {
-      setCloudMsg('เชื่อมต่อไม่สำเร็จ: ' + res.message);
-    }
-  };
-
-  const handleTestGemini = async () => {
-    setIsTestingGemini(true);
-    setGeminiStatus('');
-    const res = await testGeminiApiKey(geminiKey.trim());
-    setIsTestingGemini(false);
-    if (res.success) {
-      setGeminiStatus('เชื่อมต่อ Gemini AI สำเร็จ');
-      playCashRegisterChime();
-    } else {
-      setGeminiStatus(res.error || 'เชื่อมต่อไม่สำเร็จ');
-      playErrorBuzz();
-    }
   };
 
   const handleExportBackup = () => {
@@ -260,7 +221,7 @@ export function SettingsView({ onOpenFeedback }) {
         <div>
           <h2>ตั้งค่าร้านค้า บัญชี และฐานข้อมูล</h2>
           <p className="section-subtitle">
-            จัดการข้อมูลร้าน ป้าย QR รับเงิน พนักงาน สาขา แพ็กเกจ การเชื่อมต่อคลาวด์ และสำรองข้อมูล
+            ตั้งชื่อร้าน ป้าย QR รับเงิน การนับสต็อก และสำรองข้อมูล
           </p>
         </div>
       </div>
@@ -312,20 +273,21 @@ export function SettingsView({ onOpenFeedback }) {
             <span>ป้าย QR รับเงินของร้าน</span>
           </h3>
           <div className="flex flex-col items-center mb-3">
-            <img
+            {permanentQrImage ? <img
               src={permanentQrImage}
               alt="QR รับเงิน"
               className="w-40 h-40 object-contain border rounded p-2 bg-white"
-              onError={(e) => { e.currentTarget.src = '/qr-promptpay.png'; }}
-            />
+              onError={() => { setPermanentQrImage(''); setErrorMsg('เปิดรูป QR ไม่ได้ ลองเลือกรูปใหม่'); }}
+            /> : <p>ยังไม่ได้ตั้งป้าย QR บนเครื่องนี้</p>}
           </div>
           <input ref={qrInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleQrFileUpload} />
           <button type="button" className="btn btn-secondary w-full mb-2" onClick={() => qrInputRef.current?.click()}>
             <Upload size={16} />
-            <span>อัปโหลดรูปป้าย QR ใหม่</span>
+            <span>อัปโหลดรูปป้าย QR</span>
           </button>
-          <p className="text-xs text-muted">
-            แนะนำให้ตรวจสอบยอดโอนเข้าบัญชีจริงก่อนกดยืนยัน ระบบจะไม่แสดงว่าตรวจสอบเงินโอนสำเร็จอัตโนมัติ
+          {permanentQrImage && <button type="button" className="btn btn-ghost" onClick={() => setPermanentQrImage('')}>เอาป้าย QR ออก</button>}
+          <p className="text-sm text-muted">
+            ใช้ป้ายของร้านเท่านั้น ตรวจชื่อบัญชีผู้รับแล้วกดบันทึกการตั้งค่า ป้ายนี้ใช้เฉพาะเครื่องนี้
           </p>
         </div>
 
@@ -338,14 +300,14 @@ export function SettingsView({ onOpenFeedback }) {
           {!isDemoMode && !settings.adminPinHash && (
             <div className="inline-alert inline-alert-warning mb-3">
               <AlertCircle size={16} />
-              <span>ยังไม่ได้ตั้งรหัส PIN เจ้าของร้าน (ระบบไม่ใช้ 1234 อัตโนมัติสำหรับร้านจริง) กรุณาตั้งรหัส 4–6 หลักด้านล่าง</span>
+              <span>ตั้งรหัสเจ้าของร้าน 4–6 หลักก่อนให้พนักงานใช้เครื่องนี้</span>
             </div>
           )}
           <div className="form-group">
             <label className="form-label">
               {settings.adminPinHash
-                ? 'เปลี่ยนรหัส PIN เจ้าของร้าน (4-6 หลัก — เข้ารหัส PBKDF2-SHA256)'
-                : 'ตั้งรหัส PIN เจ้าของร้าน (4-6 หลัก — เข้ารหัส PBKDF2-SHA256)'}
+                ? 'เปลี่ยนรหัส PIN เจ้าของร้าน (4-6 หลัก)'
+                : 'ตั้งรหัส PIN เจ้าของร้าน (4-6 หลัก)'}
             </label>
             <input
               type="password"
@@ -377,89 +339,58 @@ export function SettingsView({ onOpenFeedback }) {
           )}
         </div>
 
-        {/* 4. Optional Gemini AI Vision Key (Shared proxy is default!) */}
+        {/* 4. Label reading */}
         <div className="pos-card-box">
           <h3 className="card-box-title">
-            <Key size={18} className="text-primary" />
-            <span>อ่านฉลากสินค้าด้วยภาพ (ขั้นสูง)</span>
+            <ScanText size={18} className="text-primary" />
+            <span>อ่านฉลากสินค้า</span>
           </h3>
-          <p className="text-xs text-muted mb-3">
-            ปกติไม่ต้องกรอกคีย์ ระบบใช้คีย์กลางของพารวยช่วยอ่านฉลากให้ฟรีอัตโนมัติ (ช่องนี้สำหรับคนที่อยากใช้ Google Gemini API Key ส่วนตัวแยกต่างหากเท่านั้น)
+          <p className="text-sm text-muted">
+            ถ่ายรูปฉลากเพื่อช่วยกรอกชื่อสินค้า หรือพิมพ์เองได้เลย
+            {authMode === 'cloud_supabase'
+              ? ' เมื่อบริการส่วนกลางพร้อม คุณเลือกส่งรูปให้ Google Gemini อ่านได้ทีละรูปโดยไม่ต้องตั้งค่า ถ้าโควตาเต็ม ระบบจะลองอ่านบนเครื่องแทน'
+              : ' ในโหมดนี้ระบบจะลองอ่านข้อความบนเครื่องของคุณ'}
           </p>
-          <div className="flex gap-2 mb-2">
-            <input
-              type="password"
-              className="form-control font-mono text-xs flex-1"
-              placeholder="เว้นว่างไว้เพื่อใช้คีย์กลางฟรี"
-              value={geminiKey}
-              onChange={(e) => setGeminiKey(e.target.value)}
-            />
-            <button type="button" className="btn btn-secondary btn-sm" disabled={isTestingGemini || !geminiKey.trim()} onClick={handleTestGemini}>
-              {isTestingGemini ? 'กำลังทดสอบ...' : 'ทดสอบ'}
+          {hasOldKey && (
+            <button type="button" className="btn btn-secondary btn-sm mt-2" onClick={() => {
+              try {
+                localStorage.removeItem('paruay_gemini_api_key');
+                setHasOldKey(false);
+                notify('ลบคีย์ส่วนตัวออกจากเครื่องนี้แล้ว');
+              } catch {
+                setErrorMsg('ลบคีย์เดิมไม่สำเร็จ กรุณาตรวจสอบสิทธิ์ของเบราว์เซอร์');
+              }
+            }}>
+              ลบคีย์ Gemini เดิมที่เลิกใช้แล้วจากเครื่องนี้
             </button>
-          </div>
-          {geminiStatus && <p className="text-xs font-medium">{geminiStatus}</p>}
+          )}
         </div>
 
-        {/* 5. Database & Offline Sync */}
         <div className="pos-card-box">
-          <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
-            <h3 className="card-box-title mb-0">
-              <Cloud size={18} className="text-primary" />
-              <span>ฐานข้อมูลและการซิงก์ข้ามเครื่อง</span>
-            </h3>
-            <span className={`status-pill ${authMode === 'cloud_supabase' && isCloudConnected ? 'status-normal' : 'status-low'}`}>
-              {authMode === 'demo'
-                ? 'ร้านตัวอย่าง (ในเครื่อง)'
-                : authMode === 'cloud_supabase' && isCloudConnected
-                ? `คลาวด์ Supabase (${cloudSyncStatus})`
-                : 'เฉพาะเบราว์เซอร์นี้ (ยังไม่ซิงก์ข้ามเครื่อง)'}
-            </span>
-          </div>
-          <p className="text-xs text-muted mb-3">
-            {authMode === 'cloud_supabase' && isCloudConnected
-              ? 'บัญชีนี้เชื่อมต่อฐานข้อมูลคลาวด์ Supabase แล้ว สามารถเข้าใช้งานร้านเดียวกันจากเครื่องอื่นได้ และยังขายออฟไลน์ด้วย IndexedDB ได้เมื่อเน็ตหลุด'
-              : 'ตอนนี้ข้อมูลเก็บใน IndexedDB ของเบราว์เซอร์นี้เท่านั้น (ขายออฟไลน์ได้ แต่ยังไม่ซิงก์ไปเครื่องอื่นจนกว่าจะเชื่อมต่อ Supabase และเข้าสู่ระบบบัญชีคลาวด์)'}
-            {' '}คิวรอซิงก์ปัจจุบัน: <strong>{pendingSyncCount} รายการ</strong>
-          </p>
-          <div className="form-group">
-            <label className="form-label">Supabase Project URL</label>
-            <input type="text" className="form-control font-mono text-xs" placeholder="https://xxx.supabase.co" value={cloudUrl} onChange={(e) => setCloudUrl(e.target.value)} />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Supabase Anon Publishable Key</label>
-            <input type="password" className="form-control font-mono text-xs" placeholder="eyJ..." value={cloudKey} onChange={(e) => setCloudKey(e.target.value)} />
-          </div>
-          {cloudMsg && <p className="text-xs text-danger mb-2">{cloudMsg}</p>}
-          <div className="flex gap-2 flex-wrap">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleConnectCloud} disabled={isConnectingCloud}>
-              {isConnectingCloud ? 'กำลังตรวจสอบ...' : 'เชื่อมต่อ / ทดสอบ'}
+          <h3 className="card-box-title"><Cloud size={18} /> ข้อมูลร้านเก็บไว้ที่ไหน</h3>
+          {authMode === 'cloud_supabase' && isCloudConnected ? <>
+            <p role="status">{cloudSyncStatus === 'connected' ? 'เชื่อมต่อคลาวด์แล้ว' :
+              cloudSyncStatus === 'syncing' ? 'กำลังส่งและรับข้อมูล' : 'ยังยืนยันการเชื่อมต่อไม่ได้'} · รอส่ง {pendingSyncCount} รายการ</p>
+            <p className="text-sm mb-3">เก็บข้อมูลเครื่องนี้ไว้จนกว่าจะส่งบิลครบ ตรวจยอดที่รายงานก่อนเปลี่ยนเครื่อง</p>
+            <button type="button" className="btn btn-secondary" onClick={triggerSyncNow}>
+              <RefreshCw size={14} /> ซิงก์ตอนนี้
             </button>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => triggerSyncNow()}>
-              <RefreshCw size={14} />
-              <span>ซิงก์ตอนนี้</span>
-            </button>
-            {isCloudConnected && (
-              <button type="button" className="btn btn-outline-danger btn-sm" onClick={disconnectSupabase}>
-                ตัดการเชื่อมต่อคลาวด์
-              </button>
-            )}
-          </div>
+          </> : <p>{isDemoMode ? 'ร้านตัวอย่างแยกจากร้านจริง ' : ''}ข้อมูลเก็บในเบราว์เซอร์ของเครื่องนี้ ถ้าล้างข้อมูลเว็บ รายการที่บันทึกไว้จะหายไป</p>}
         </div>
 
         {/* 6. Backup & Restore */}
         <div className="pos-card-box">
           <h3 className="card-box-title">
             <Database size={18} className="text-primary" />
-            <span>สำรองและกู้คืนข้อมูลร้าน (PDPA Export)</span>
+            <span>สำรองและกู้คืนข้อมูลร้าน</span>
           </h3>
           <p className="text-xs text-muted mb-3">
-            ส่งออกสินค้า ประวัติบิล สต็อก ค่าใช้จ่าย และสมาชิกทั้งหมดเป็นไฟล์ JSON เพื่อเก็บสำรองหรือย้ายเครื่องได้ทุกเมื่อ
+            เก็บข้อมูลที่โหลดไว้ในเครื่องนี้เป็นไฟล์ JSON รวมสินค้า ประวัติบิล สต็อก ค่าใช้จ่าย และลูกค้า ไฟล์อาจไม่มีรายการเก่าทั้งหมดจากคลาวด์
           </p>
           <div className="flex flex-col gap-2">
             <button type="button" className="btn btn-secondary w-full" onClick={handleExportBackup}>
               <Download size={16} />
-              <span>ส่งออกไฟล์สำรองข้อมูลทั้งร้าน (JSON)</span>
+              <span>ส่งออกไฟล์สำรองข้อมูล (JSON)</span>
             </button>
             <input ref={restoreInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleRestoreFile} />
             <button type="button" className="btn btn-outline-primary w-full" onClick={() => restoreInputRef.current?.click()}>
@@ -488,7 +419,7 @@ export function SettingsView({ onOpenFeedback }) {
             </h3>
             <p className="text-xs text-muted mb-3">{PAYMENT_GATEWAY_STATUS.messageTh}</p>
             <div className="flex flex-wrap gap-2">
-              <span className="status-pill status-normal">เปิดให้ใช้ฟรีครบทุกฟังก์ชัน</span>
+              <span className="status-pill status-normal">ไม่มีค่าใช้จ่ายในช่วงทดลอง</span>
               {onOpenFeedback && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenFeedback}>
                   แจ้งปัญหา / ส่งความคิดเห็น
@@ -503,6 +434,7 @@ export function SettingsView({ onOpenFeedback }) {
               <Users size={18} className="text-primary" />
               <span>พนักงานและสิทธิ์การใช้งาน ({activeStore.members?.length || 1} คน)</span>
             </h3>
+            <p className="text-sm mb-3">รายชื่อที่เพิ่มในรุ่นทดลองนี้เก็บไว้ในเครื่องเท่านั้น ยังไม่ใช่คำเชิญเข้าใช้ร้านจากเครื่องอื่น</p>
             <form onSubmit={handleAddStaff} className="mb-3">
               <div className="form-row">
                 <input type="text" className="form-control form-control-sm flex-1" placeholder="ชื่อพนักงาน" value={staffName} onChange={(e) => setStaffName(e.target.value)} required />
@@ -556,7 +488,9 @@ export function SettingsView({ onOpenFeedback }) {
               </div>
               <button type="submit" className="btn btn-secondary btn-sm w-full mt-2">เปลี่ยนรหัสผ่าน</button>
             </form>
-            <button
+            {authMode === 'cloud_supabase' ? (
+              <p className="text-sm">หากต้องการลบบัญชีคลาวด์ กรุณา<button type="button" className="text-link-btn" onClick={onOpenFeedback}>ติดต่อทีมดูแล</button> เพื่อยืนยันตัวตนก่อนลบ อย่าส่งรหัสผ่าน</p>
+            ) : <button
               type="button"
               className="btn btn-outline-danger btn-sm w-full"
               onClick={() => {
@@ -567,7 +501,7 @@ export function SettingsView({ onOpenFeedback }) {
             >
               <Trash2 size={14} />
               <span>ลบบัญชีของฉัน</span>
-            </button>
+            </button>}
           </div>
         </div>
       )}

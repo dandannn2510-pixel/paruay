@@ -400,7 +400,7 @@ export function DashboardView({ onNavigate }) {
                       <span className={`status-pill ${p.stock <= 0 ? 'status-out' : 'status-low'}`}>
                         {p.stock <= 0
                           ? `หมด (0 ${p.unit})`
-                          : `เหลือ ${p.isWeighted ? Number(p.stock).toFixed(3) : p.stock} ${p.unit}`}
+                          : `เหลือ ${p.isWeighted ? Number(p.stock).toFixed(4).replace(/0$/, '') : p.stock} ${p.unit}`}
                       </span>
                       <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('restock')}>
                         รับเข้า

@@ -1,0 +1,80 @@
+.handbook { background: var(--paper); color: var(--ink); font-size: 17px; line-height: 1.72; }
+.handbook :is(a,button) { color: var(--leaf); text-decoration: none; font: inherit; cursor: pointer; background: transparent; border: 0; }
+.handbook :is(a,button):hover { color: var(--brand-red); text-decoration: underline; }
+.hand-tools,.hand-pages { width: min(93%,1230px); margin: 0 auto; }
+.hand-tools,.hand-end,.hand-tools :is(a,button),.hand-logo,.hand-search,.hand-rule,.handbook footer { display: flex; align-items: center; gap: 10px; }
+.hand-tools { padding: 12px 0; margin-bottom: 28px; border-bottom: 1px solid var(--rule); }
+.hand-tools button:first-child { margin-right: auto; }
+.hand-tools a[download],.hand-end button { background: var(--ink); color: white; padding: 8px 16px; border-radius: 5px; }
+.hand-pages { display: grid; grid-template-columns: minmax(310px,32%) minmax(0,1fr); gap: 4%; align-items: start; padding-bottom: 100px; }
+.hand-logo { font-size: 23px; font-weight: 700; margin-bottom: 10px; }
+.hand-logo img { width: 38px; border-radius: 50%; }
+.hand-logo span,.hand-rule span { margin-left: auto; color: var(--brand-red); font-size: .9rem; font-weight: 600; }
+.hand-cover h1 { font-size: 2rem; font-weight: 700; }
+.hand-cover p { color: var(--text-secondary); }
+.hand-cover nav { margin-top: 22px; }
+.hand-cover nav h2 { display: flex; align-items: baseline; justify-content: space-between; font-size: 1.35em; }
+.hand-cover small { font-size: 14px; }
+.hand-search { margin: 8px 0; background: white; border: 1px solid #b6b6ab; padding: 8px 12px; border-radius: 5px; }
+.hand-search input { min-width: 0; width: 100%; border: none; font: inherit; }
+.hand-cover nav a { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: .94em; }
+.hand-cover nav a b { margin-left: auto; font-weight: 500; }
+.hand-cover nav a span,.handbook article h2 span { color: var(--brand-red); font-weight: 700; }
+.handbook article { scroll-margin: 15px; margin-bottom: 32px; background: white; padding: clamp(15px,3vw,40px); border: 1px solid var(--rule); }
+.handbook article h2 { font-size: clamp(22px,2vw,31px); font-weight: 700; line-height: 1.35; margin-bottom: 20px; }
+.handbook figure img { display: block; width: 100%; border: 1px solid var(--rule); }
+.hand-tall figure img { max-width: 450px; margin-inline: auto; }
+.handbook figcaption { font-size: .86em; margin-top: 6px; color: var(--text-secondary); }
+.handbook ol { list-style: decimal; padding-left: 1.75em; margin-top: 24px; }
+.handbook li { padding-left: 5px; margin-bottom: .75em; }
+.handbook li::marker { color: var(--brand-red); font-weight: 600; }
+.hand-note { padding: 12px 17px; background: #fff2cb; border-left: 3px solid #b17d34; margin-top: 18px; }
+.handbook footer,.hand-rule { font-size: .88em; justify-content: space-between; }
+.handbook footer { margin-top: 20px; }
+.hand-rule { display:none; }
+@media screen {
+  .handbook .hand-miss,.handbook nav a.hand-miss { display: none; }
+  .hand-tools { position: sticky; top: 0; z-index: 5; background: var(--paper); padding: 8px 0; }
+  .hand-tools button { min-height: 42px; justify-content: center; min-width: 40px; }
+  .handbook article,.hand-cover { scroll-margin-top: 80px; }
+  .hand-cover { position: sticky; top: 80px; max-height: calc(100dvh - 96px); overflow-y: auto; padding-right: 10px; }
+}
+@media screen and (max-width: 900px) {
+  .hand-pages { display: block; max-width: 680px; }
+  .hand-cover { position: static; max-height: none; padding: 0 5px 20px; }
+  .hand-tools { font-size: 15px; }
+  .hand-tools :is(a,button) { gap: 5px; }
+  .hand-tools a[download] { padding: 9px; }
+  .hand-end { flex-wrap:wrap; }
+}
+@media screen and (max-width: 560px) {
+  .hand-tools { gap: 4px; }
+  .hand-tools button span { display: none; }
+  .hand-tools a[download] { padding: 8px; }
+}
+@media print {
+  @page { size: A4; margin: 0; }
+  html:has(.handbook),body:has(.handbook),body:has(.handbook) #root { height:auto!important; min-height:0!important; overflow:visible!important; display:block!important; background:white; }
+  .handbook { -webkit-print-color-adjust: exact; print-color-adjust:exact; font-size: 12pt; line-height: 1.53; background: white; }
+  .hand-tools,.hand-search,.hand-empty,.hand-end { display: none!important; }
+  .hand-pages,.hand-body { display:block; width:100%; margin:0; padding:0; }
+  .hand-cover,.handbook article { margin:0; padding: 13mm 15mm; width:210mm; height:296mm; border:0; position:relative; }
+  .hand-cover { background: var(--paper); padding: 16mm 19mm; }
+  .hand-logo { font-size: 21pt; }
+  .hand-logo img { width: 14mm; }
+  .hand-cover h1 { margin: 9mm 0 1mm; font-size: 35pt; }
+  .hand-cover nav h2 { border-bottom: 2px solid var(--ink); padding-bottom: 2mm; }
+  .hand-cover nav a { font-size: 12pt; padding: 2.35mm 0; gap: 6mm; }
+  .hand-rule { display:flex; border-bottom: 1px solid var(--ink); padding-bottom: 2mm; margin-bottom: 6mm; }
+  .handbook article { break-before:page; }
+  .handbook article h2 { font-size: 21pt; margin-bottom: 4mm; }
+  .handbook figure img { max-height:119mm; object-fit:contain; }
+  .handbook figure a { pointer-events:none; }
+  .handbook ol { margin-top: 5mm; }
+  .handbook li { margin-bottom: 2.7mm; }
+  .handbook .hand-tall .hand-content { display: grid; grid-template-columns: 47% 1fr; gap: 6mm; align-items: start; margin: 10mm 0; }
+  .hand-tall ol { margin:0; }
+  .hand-tall figure img { max-height:158mm; }
+  .hand-note { margin-top: 5mm; padding: 3mm 4mm; }
+  .handbook footer { position:absolute; bottom:10mm; left:15mm; right:15mm; border-top: 1px solid var(--rule); padding-top: 2mm; }
+}

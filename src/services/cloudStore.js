@@ -247,9 +247,8 @@ export async function hydrateStoreFromCloud(storeId) {
       supabase.from('online_orders').select('*, online_order_items(*)').eq('store_id', storeId).order('created_at', { ascending: false }).limit(100),
     ]);
 
-    if (prodRes.error) {
-      return { ok: false, reason: prodRes.error.message };
-    }
+    const error = prodRes.error || salesRes.error || expRes.error || ordRes.error;
+    if (error) return { ok: false, reason: 'โหลดข้อมูลร้านไม่ครบ กรุณาซิงก์ใหม่' };
 
     const products = (prodRes.data || []).map((row) => {
       const rawUnits = Array.isArray(row.product_units) ? row.product_units : [];
@@ -310,6 +309,10 @@ export async function hydrateStoreFromCloud(storeId) {
       cashReceived: satangToBaht(s.cash_received_satang),
       change: satangToBaht(s.change_satang),
       status: s.status || 'completed',
+      refundedAt: s.reversed_at,
+      refundReason: s.void_reason,
+      trackStock: s.track_stock !== false,
+      payments: s.payment_parts || [],
       items: (s.sale_items || []).map((it) => ({
         productId: it.store_product_id,
         name: it.product_name_snapshot,
@@ -406,11 +409,12 @@ async function syncProductUnitsAndAliases(supabase, storeId, productId, prod) {
     : [];
 
   // Replace units & aliases cleanly for this product
-  await supabase
+  const { error: deleteError } = await supabase
     .from('product_units')
     .delete()
     .eq('store_id', storeId)
     .eq('store_product_id', productId);
+  if (deleteError) throw deleteError;
 
   const rows = [
     ...units
@@ -436,7 +440,8 @@ async function syncProductUnitsAndAliases(supabase, storeId, productId, prod) {
   ];
 
   if (rows.length > 0) {
-    await supabase.from('product_units').insert(rows);
+    const {error} = await supabase.from('product_units').insert(rows);
+    if (error) throw error;
   }
 }
 
@@ -460,7 +465,8 @@ export async function upsertCloudStoreProduct(storeId, prod) {
 
   const savedId = data?.id || payload.id;
   if (savedId && (Array.isArray(prod.units) || Array.isArray(prod.aliasBarcodes))) {
-    await syncProductUnitsAndAliases(supabase, storeId, savedId, prod).catch(() => {});
+    try { await syncProductUnitsAndAliases(supabase, storeId, savedId, prod); }
+    catch { return {ok:false,reason:'ส่งหน่วยสินค้าหรือบาร์โค้ดไม่ครบ'}; }
   }
 
   return { ok: true, id: savedId };
@@ -494,7 +500,8 @@ export async function upsertCloudStoreProductsBatch(storeId, productList = []) {
       ((Array.isArray(p.units) && p.units.length > 0) ||
         (Array.isArray(p.aliasBarcodes) && p.aliasBarcodes.length > 0))
     ) {
-      await syncProductUnitsAndAliases(supabase, storeId, p.id, p).catch(() => {});
+      try { await syncProductUnitsAndAliases(supabase, storeId, p.id, p); }
+      catch { return {ok:false,reason:'ส่งหน่วยสินค้าหรือบาร์โค้ดไม่ครบ',count:savedCount}; }
     }
   }
 
@@ -615,10 +622,7 @@ export async function fetchPublicCloudStoreBySlug(slug) {
   if (!supabase || !clean) return null;
   try {
     const { data, error } = await supabase
-      .from('stores')
-      .select('id, name, slug, tagline, open_hours, phone, line_id, online_store_enabled')
-      .eq('slug', clean)
-      .eq('online_store_enabled', true)
+      .rpc('public_store_by_slug', { p_slug: clean })
       .maybeSingle();
     if (error || !data) return null;
     return {
@@ -642,12 +646,7 @@ export async function fetchPublicCloudCatalog(storeId) {
   const supabase = getSupabaseClient();
   if (!supabase || !isValidUuid(storeId)) return [];
   try {
-    const { data, error } = await supabase
-      .from('store_products')
-      .select('id, custom_name, category_id, selling_price_satang, selling_unit, base_unit, is_weighted, stock_quantity, custom_image_url')
-      .eq('store_id', storeId)
-      .eq('active_status', true)
-      .eq('publish_online', true);
+    const { data, error } = await supabase.rpc('public_store_catalog', { p_store_id: storeId });
     if (error || !Array.isArray(data)) return [];
     return data.map((p) => ({
       id: p.id,
@@ -656,7 +655,7 @@ export async function fetchPublicCloudCatalog(storeId) {
       sellPrice: satangToBaht(p.selling_price_satang),
       unit: p.selling_unit || p.base_unit || 'ชิ้น',
       isWeighted: Boolean(p.is_weighted),
-      inStock: (Number(p.stock_quantity) || 0) > 0,
+      inStock: p.in_stock === true,
       image: p.custom_image_url || '',
     }));
   } catch {

@@ -208,6 +208,12 @@ test('TC-07: Weighted sale — Pork 160 THB/kg, customer buys 50 THB -> 312.5g &
   assert.equal(checkout.sale.totalSatang, 5000);
   assert.equal(checkout.sale.changeSatang, 5000);
   assert.equal(checkout.nextProducts[0].stock, 9.6875);
+  assert.equal(checkout.sale.cogsSatang, 4063);
+  assert.equal(buildCartItem(pork, {weightInKg:0.3125}).subtotalSatang, 5000);
+  assert.equal(buildCartItem(pork, {priceTarget:50, weightInKg:0.315}).qty, 0.315);
+  const sameDay = computeStoreFinancials({salesHistory:[checkout.sale, {...checkout.sale, status:'refunded'}]});
+  assert.equal(sameDay.netSalesSatang, 5000);
+  assert.equal(sameDay.grossProfitSatang, 937);
 });
 
 test('TC-08: Unified Base Unit & Conversion Rate — Restock 10 packs (120 bottles), sell 1 pack + 3 bottles -> 105 bottles remaining', () => {
@@ -475,4 +481,15 @@ test('TC-23: Open Food Facts Thailand dataset has 100% valid global GTINs & hone
 test('TC-24: Production env gating disables QA accounts by default outside Vite DEV', () => {
   assert.equal(ALLOW_QA_ACCOUNTS, false);
   assert.equal(APP_ENV, 'production');
+});
+
+test('Split payment only credits cash retained after change to the drawer', () => {
+  const product = {id:'b', name:'test', unit:'unit', stock:2, sellPrice:85, costPrice:10};
+  const result=executeCheckout({storeId:'shop',products:[product],cart:[buildCartItem(product)],
+    paymentMethod:'split',payments:[{method:'cash',amount:50},{method:'promptpay',amount:40}]});
+  assert.equal(result.sale.changeSatang,500);
+  assert.equal(result.sale.payments[0].amountSatang,4500);
+  const fin=computeStoreFinancials({salesHistory:[result.sale]});
+  assert.equal(fin.cashSalesSatang,4500);
+  assert.equal(fin.promptpaySalesSatang,4000);
 });

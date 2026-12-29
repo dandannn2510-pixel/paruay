@@ -1,7 +1,12 @@
 import React, { StrictMode, Component } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@fontsource/ibm-plex-sans-thai/400.css';
+import '@fontsource/ibm-plex-sans-thai/500.css';
+import '@fontsource/ibm-plex-sans-thai/600.css';
+import '@fontsource/ibm-plex-sans-thai/700.css';
 import './index.css';
 import './styles/paruay-pro.css';
+import './styles/beta.css';
 import App from './App.jsx';
 import { AuthProvider } from './context/AuthContext';
 import { StoreProvider } from './context/StoreContext';
@@ -55,7 +60,7 @@ class ErrorBoundary extends Component {
               เกิดข้อผิดพลาดในการแสดงผล
             </h2>
             <p style={{ fontSize: '0.9rem', color: '#626873', marginBottom: '1.25rem' }}>
-              ข้อมูลสินค้าและประวัติการขายของคุณยังปลอดภัยในเครื่อง กดโหลดหน้าใหม่เพื่อทำงานต่อได้ทันที
+              ลองโหลดหน้าใหม่แล้วตรวจบิลล่าสุดก่อนคิดเงินซ้ำ หากยังพบปัญหา กรุณาแจ้งหน้าที่เกิดเหตุ
             </p>
             <button
               type="button"
@@ -74,6 +79,7 @@ class ErrorBoundary extends Component {
             >
               โหลดหน้าใหม่
             </button>
+            <a href="/feedback" style={{display: "block", marginTop: 16}}>แจ้งปัญหา</a>
           </div>
         </div>
       );

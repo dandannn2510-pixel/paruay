@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { AlertCircle, ShoppingBag, PlusCircle, X, Check, Loader2, Mic, MicOff, Link2, Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { lookupBarcodeWaterfall } from '../services/productHub';
-import { analyzeProductWithAI, getActiveGeminiApiKey } from '../utils/aiVisionScanner';
+import { LabelReaderDialog } from './LabelReaderDialog';
 import { FALLBACK_IMAGE_BY_CATEGORY } from '../data/productPresets';
 import { formatBaht } from '../utils/money';
 import { playClickSound, playScanBeep } from '../utils/sound';
@@ -12,7 +12,7 @@ const QUICK_PRICES = [5, 7, 10, 12, 15, 20, 25, 30, 35, 40, 50, 60];
 
 export function UnregisteredItemModal(props) {
   if (!props.isOpen) return null;
-  return <UnregisteredItemModalInner {...props} />;
+  return <UnregisteredItemModalInner key={props.barcode} {...props} />;
 }
 
 function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterNew }) {
@@ -23,6 +23,8 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
   const [activeTab, setActiveTab] = useState('register');
   const [linkSearch, setLinkSearch] = useState('');
   const [aiReading, setAiReading] = useState(false);
+  const labelReader = useRef(null);
+  const readingLabel = useRef(false);
   const aiPhotoRef = useRef(null);
 
   // Fields for Quick Temp Sale
@@ -58,9 +60,9 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
       setLookupLoading(true);
       lookupBarcodeWaterfall(String(barcode).trim(), products, { allowExternalApi: true })
         .then((res) => {
-          if (!active) return;
+          if (!active || readingLabel.current) return;
           if (res.found && res.globalProduct) {
-            setRegName(res.globalProduct.productNameTh || '');
+            setRegName((value) => value || res.globalProduct.productNameTh || '');
             if (res.globalProduct.unit) setRegUnit(res.globalProduct.unit);
             if (res.globalProduct.category) setRegCategory(res.globalProduct.category);
             if (res.globalProduct.imageUrl) setRegImage(res.globalProduct.imageUrl);
@@ -141,26 +143,18 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
   const handleAiPhotoRead = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    readingLabel.current = true;
+    setLookupLoading(false);
     setAiReading(true);
-    setLookupHint(
-      getActiveGeminiApiKey()
-        ? 'AI Gemini กำลังอ่านชื่อสินค้าจากรูป...'
-        : 'กำลังอ่านชื่อจากฉลากด้วย OCR ออฟไลน์...'
-    );
+    setLookupHint('กำลังอ่านชื่อสินค้าจากรูป…');
     try {
-      const res = await analyzeProductWithAI(file);
-      if (res?.name && !res.name.includes('โปรดระบุชื่อ')) {
-        setRegName(res.name);
-        if (res.categoryId) setRegCategory(res.categoryId);
-        if (res.unit) setRegUnit(res.unit);
-        setLookupHint(
-          res.aiEngine === 'gemini'
-            ? 'AI Gemini อ่านชื่อสินค้าให้แล้ว — แตะราคาขายด้านบนได้เลย!'
-            : 'อ่านชื่อจากฉลากด้วย OCR แล้ว (ใส่ Gemini API Key ในตั้งค่าร้านเพื่อความแม่นยำสูงสุด)'
-        );
-      } else {
-        setLookupHint('อ่านชื่อจากภาพไม่ชัด สามารถแตะราคาขายได้เลย');
+      const res = await labelReader.current.read(file);
+      if (res.name) {
+        setRegName((value) => value === regName ? res.name : value);
+        if (res.categoryId) setRegCategory((value) => value === regCategory ? res.categoryId : value);
+        if (res.unit) setRegUnit((value) => value === regUnit ? res.unit : value);
       }
+      setLookupHint(res.notice);
     } catch {
       setLookupHint('อ่านรูปไม่สำเร็จ แตะราคาขายได้เลย');
     } finally {
@@ -191,6 +185,7 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
 
   return (
     <div className="modal-overlay" onClick={onClose}>
+      <LabelReaderDialog ref={labelReader} />
       <div className="modal-content unregistered-modal animate-scale-up" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="modal-header warning-header">
@@ -379,7 +374,7 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
             </div>
 
             <div className="form-group">
-              <label className="form-label">ชื่อสินค้า (ไม่บังคับ — ถ่ายรูปให้ AI อ่าน หรือกดพูดได้เลย):</label>
+              <label className="form-label">ชื่อสินค้า (พิมพ์ ถ่ายรูป หรือกดพูดได้)</label>
               <input
                 ref={aiPhotoRef}
                 type="file"
@@ -403,7 +398,7 @@ function UnregisteredItemModalInner({ barcode, onClose, onQuickSale, onRegisterN
                   onClick={() => aiPhotoRef.current?.click()}
                 >
                   <Sparkles size={14} />
-                  <span>{aiReading ? 'กำลังอ่าน...' : 'AI อ่านรูป'}</span>
+                  <span>{aiReading ? 'กำลังอ่าน...' : 'อ่านฉลาก'}</span>
                 </button>
                 {voiceSupported && (
                   <button

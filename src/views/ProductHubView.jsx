@@ -36,6 +36,12 @@ import { generateInStoreBarcode, inspectBarcode } from '../utils/barcode';
 
 const PAGE_SIZE = 40;
 
+function CatalogPhoto({ src }) {
+  const [missing, setMissing] = useState(false);
+  if (!src || missing) return null;
+  return <img className="hub-thumb" loading="lazy" src={src} alt="" onError={() => setMissing(true)} />;
+}
+
 const VERIFICATION_BADGE_TH = {
   verified: { label: 'ตรวจจากฉลากแล้ว', cls: 'status-normal' },
   barcode_available: { label: 'มีบาร์โค้ดสากล (Open Data)', cls: 'status-normal' },
@@ -452,14 +458,7 @@ export function ProductHubView() {
                       <tr key={gp.id}>
                         <td>
                           <div className="flex items-center gap-3">
-                            {gp.imageUrl ? (
-                              <img
-                                src={gp.imageUrl}
-                                alt={gp.productNameTh}
-                                className="hub-thumb"
-                                loading="lazy"
-                              />
-                            ) : null}
+                            <CatalogPhoto key={gp.imageUrl} src={gp.imageUrl} />
                             <div>
                               <strong className="block">{gp.productNameTh}</strong>
                               <span className="text-xs text-muted font-mono">
@@ -591,9 +590,7 @@ export function ProductHubView() {
                   ) : lookupResult.globalProduct ? (
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <div className="flex items-center gap-3">
-                        {lookupResult.globalProduct.imageUrl && (
-                          <img src={lookupResult.globalProduct.imageUrl} alt={lookupResult.globalProduct.productNameTh} className="hub-thumb" />
-                        )}
+                        <CatalogPhoto key={lookupResult.globalProduct.imageUrl} src={lookupResult.globalProduct.imageUrl} />
                         <div>
                           <strong className="text-base">{lookupResult.globalProduct.productNameTh}</strong>
                           <p className="text-xs text-muted">

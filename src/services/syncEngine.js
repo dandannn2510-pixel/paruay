@@ -66,11 +66,13 @@ function mapSaleItemsForAtomicRpc(items = []) {
  */
 export async function flushSyncQueue(storeId, options = {}) {
   const { isDemoStore = false, onStatusChange } = options;
-  const ops = await listSyncOps(storeId);
+  const ops = (await listSyncOps(storeId)).sort((a,b) => a.createdAt.localeCompare(b.createdAt));
   const pending = ops.filter((op) => op.status === 'pending' || (op.status === 'failed' && op.retries < 5));
 
+  const blocked = ops.filter(op => op.status !== 'synced' && !pending.includes(op));
   if (pending.length === 0) {
-    return { synced: 0, failed: 0, conflicts: 0, remaining: 0 };
+    if (blocked.length) onStatusChange?.('attention');
+    return { synced: 0, failed: 0, conflicts: 0, remaining: blocked.length };
   }
 
   // Demo stores NEVER write to cloud DB
@@ -82,11 +84,11 @@ export async function flushSyncQueue(storeId, options = {}) {
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { synced: 0, failed: 0, conflicts: 0, remaining: pending.length, offline: true };
+    return { synced: 0, failed: 0, conflicts: 0, remaining: pending.length + blocked.length, offline: true };
   }
 
   const provider = getActiveDbProvider();
-  if (provider === 'local' || !isValidUuid(storeId)) {
+  if (!isValidUuid(storeId)) {
     for (const op of pending) {
       await updateSyncOp(op.idempotencyKey, { status: 'synced', lastError: null });
     }
@@ -106,7 +108,7 @@ export async function flushSyncQueue(storeId, options = {}) {
         if (op.type === 'sale') {
           const sale = op.payload;
           const rpcItems = mapSaleItemsForAtomicRpc(sale.items || []);
-          const { error: rpcError } = await supabase.rpc('record_sale_atomic', {
+          const { error: rpcError } = await supabase.rpc('record_sale_beta', {
             p_store_id: storeId,
             p_idempotency_key: op.idempotencyKey,
             p_bill_number: sale.billNumber,
@@ -116,30 +118,21 @@ export async function flushSyncQueue(storeId, options = {}) {
             p_change_satang: sale.changeSatang ?? bahtToSatang(sale.change || 0),
             p_cashier_name: sale.cashierName || 'พนักงาน',
             p_items: rpcItems,
+            p_track_stock: sale.trackStock !== false,
+            p_payments: sale.payments || [],
+            p_sold_at: sale.createdAt,
           });
 
-          if (rpcError) {
-            if (rpcError.code === 'PGRST202' || rpcError.message?.includes('record_sale_atomic')) {
-              const { error: legacyErr } = await supabase.from('sales').upsert(
-                {
-                  id: sale.id,
-                  bill_number: sale.billNumber,
-                  subtotal: sale.subtotal,
-                  discount: sale.discount,
-                  total: sale.total,
-                  payment_method: sale.paymentMethod,
-                  cash_received: sale.cashReceived,
-                  change: sale.change,
-                  cashier_name: sale.cashierName,
-                  items: sale.items,
-                },
-                { onConflict: 'id' }
-              );
-              if (legacyErr) throw legacyErr;
-            } else {
-              throw rpcError;
-            }
-          }
+          if (rpcError) throw rpcError;
+        } else if (op.type === 'sale_reversal') {
+          const { error } = await supabase.rpc('reverse_sale_beta', {
+            p_store_id: storeId,
+            p_sale_key: op.payload.saleKey,
+            p_mode: op.payload.mode,
+            p_reason: op.payload.reason,
+            p_restock: op.payload.restockItems,
+          });
+          if (error) throw error;
         } else if (op.type === 'product_upsert') {
           const res = await upsertCloudStoreProduct(storeId, op.payload);
           if (!res.ok) throw new Error(res.reason || 'product_upsert_failed');
@@ -152,13 +145,14 @@ export async function flushSyncQueue(storeId, options = {}) {
         } else if (op.type === 'expense_delete') {
           const res = await deleteCloudExpense(storeId, op.payload?.expenseId);
           if (!res.ok) throw new Error(res.reason || 'expense_delete_failed');
+        } else {
+          throw new Error('ไม่รู้จักรายการที่จะส่ง');
         }
-
         await updateSyncOp(op.idempotencyKey, { status: 'synced', lastError: null });
         synced++;
       } else {
-        await updateSyncOp(op.idempotencyKey, { status: 'synced', lastError: null });
-        synced++;
+        onStatusChange?.('attention');
+        return { synced, failed, conflicts, remaining: pending.length + blocked.length - synced };
       }
     } catch (err) {
       const msg = err?.message || 'ซิงก์ไม่สำเร็จ';
@@ -173,11 +167,11 @@ export async function flushSyncQueue(storeId, options = {}) {
     }
   }
 
-  onStatusChange?.(failed > 0 || conflicts > 0 ? 'attention' : 'connected');
+  onStatusChange?.(failed > 0 || conflicts > 0 || blocked.length > 0 ? 'attention' : 'connected');
   return {
     synced,
     failed,
     conflicts,
-    remaining: failed + conflicts,
+    remaining: failed + conflicts + blocked.length,
   };
 }

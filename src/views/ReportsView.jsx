@@ -182,7 +182,7 @@ export function ReportsView() {
         <div>
           <h2>รายงานการเงิน กำไร และปิดกะ</h2>
           <p className="section-subtitle">
-            สรุปยอดขายตามเวลาไทย (Asia/Bangkok) ใช้หน่วยสตางค์แม่นยำ และเก็บต้นทุน ณ เวลาขายไม่เปลี่ยนย้อนหลัง
+            ยอดตามเวลาไทย ใช้ต้นทุน ณ วันที่ขาย โปรดตรวจบิลที่รอส่งก่อนปิดกะ
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
@@ -254,7 +254,7 @@ export function ReportsView() {
           <div className="metric-info">
             <span className="metric-label">กำไรขั้นต้น</span>
             <h3 className="metric-number tabular-nums text-success">{formatSatang(fin.grossProfitSatang)} <small>บาท</small></h3>
-            <span className="metric-meta">ต้นทุนสินค้าที่ขาย (COGS) {formatSatang(fin.cogsSatang)} ฿</span>
+            <span className="metric-meta">ต้นทุนสินค้าที่ขาย {formatSatang(fin.cogsSatang)} ฿</span>
           </div>
         </div>
         <div className="metric-card">

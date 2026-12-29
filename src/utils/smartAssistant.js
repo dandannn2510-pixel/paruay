@@ -11,6 +11,7 @@
 
 import {
   bahtToSatang,
+  calcLineTotalSatang,
   satangToBaht,
   formatSatang,
   getBangkokDateKey,
@@ -67,11 +68,11 @@ export function computeStoreFinancials({
       for (const p of s.payments) {
         const amt = p.amountSatang ?? bahtToSatang(p.amount);
         if (p.method === 'cash') cashSalesSatang += amt;
-        else promptpaySalesSatang += amt;
+        else if (p.method === 'promptpay' || p.method === 'transfer') promptpaySalesSatang += amt;
       }
     } else if (s.paymentMethod === 'cash') {
       cashSalesSatang += saleTotal;
-    } else {
+    } else if (s.paymentMethod === 'promptpay' || s.paymentMethod === 'transfer') {
       promptpaySalesSatang += saleTotal;
     }
 
@@ -79,7 +80,7 @@ export function computeStoreFinancials({
       const qtyBase = Number(item.qtyBaseDeducted ?? (Number(item.qty || 1) * Number(item.conversionRate || 1)));
       const lineRev = item.subtotalSatang ?? bahtToSatang(item.subtotal);
       const unitCostSnap = item.unitCostSatangSnapshot ?? bahtToSatang(item.costPrice);
-      const lineCost = Math.round((unitCostSnap * Math.round(qtyBase * 1000)) / 1000);
+      const lineCost = calcLineTotalSatang(unitCostSnap, qtyBase);
 
       if (unitCostSnap <= 0) hasIncompleteCost = true;
       cogsSatang += lineCost;
@@ -96,7 +97,7 @@ export function computeStoreFinancials({
         profitSatang: 0,
         hasCost: unitCostSnap > 0,
       };
-      cur.qtySold = Number((cur.qtySold + qtyBase).toFixed(3));
+      cur.qtySold = Number((cur.qtySold + qtyBase).toFixed(4));
       cur.revenueSatang += lineRev;
       cur.cogsSatang += lineCost;
       cur.profitSatang = cur.revenueSatang - cur.cogsSatang;
@@ -109,7 +110,15 @@ export function computeStoreFinancials({
     refundSatang += r.refundAmountSatang ?? r.totalSatang ?? bahtToSatang(r.total);
   }
 
-  const netSalesSatang = Math.max(0, grossSalesSatang - refundSatang);
+  // A refunded bill still contributes its original revenue on the day it was
+  // sold. Deduct the refund once, on the day of the refund.
+  for (const sale of periodSales) {
+    if (sale.status !== 'refunded') continue;
+    grossSalesSatang += sale.totalSatang ?? bahtToSatang(sale.total);
+    cogsSatang += sale.cogsSatang || 0;
+  }
+  for (const refund of refundedSales) cogsSatang -= refund.cogsSatang || 0;
+  const netSalesSatang = grossSalesSatang - refundSatang;
   const grossProfitSatang = netSalesSatang - cogsSatang;
 
   const periodExpenses = expenses.filter((e) => {
@@ -131,9 +140,8 @@ export function computeStoreFinancials({
   for (const p of products) {
     if (p.active === false) continue;
     const stock = Math.max(0, Number(p.stock) || 0);
-    const scaled = Math.round(stock * 1000);
-    inventoryCostValueSatang += Math.round((bahtToSatang(p.costPrice) * scaled) / 1000);
-    inventoryRetailValueSatang += Math.round((bahtToSatang(p.sellPrice) * scaled) / 1000);
+    inventoryCostValueSatang += calcLineTotalSatang(bahtToSatang(p.costPrice), stock);
+    inventoryRetailValueSatang += calcLineTotalSatang(bahtToSatang(p.sellPrice), stock);
   }
 
   const perfList = Array.from(productPerf.values());

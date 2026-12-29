@@ -1,3 +1,4 @@
+import { browserProject } from '../production-site.js';
 // Vercel Serverless Function: /api/keepalive
 // Purpose: Prevents Supabase Free Tier from auto-pausing after 7 days of inactivity
 // by executing a minimal read query on a schedule (vercel.json cron).
@@ -12,8 +13,9 @@ export default async function handler(req, res) {
     return res.status(401).json({ ok: false, error: 'Unauthorized' });
   }
 
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  const project = browserProject(process.env);
+  const supabaseUrl = project.url || process.env.SUPABASE_URL;
+  const supabaseKey = project.key || process.env.SUPABASE_ANON_KEY;
 
   if (!supabaseUrl || !supabaseKey) {
     return res.status(200).json({
@@ -30,22 +32,20 @@ export default async function handler(req, res) {
       method: 'GET',
       headers: {
         apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
       },
     });
 
-    // Even a 404 (table not yet migrated) wakes the PostgREST + Postgres instance
-    return res.status(200).json({
-      ok: response.status < 500,
+    const ok = response.ok && (await response.json())?.[0]?.id === 1;
+    return res.status(ok ? 200 : 503).json({
+      ok,
       status: response.status,
       provider: 'supabase',
       timestamp: new Date().toISOString(),
     });
-  } catch (err) {
+  } catch {
     return res.status(503).json({
       ok: false,
       error: 'Database unreachable',
-      detail: err?.message || 'Unknown error',
       timestamp: new Date().toISOString(),
     });
   }

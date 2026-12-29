@@ -39,7 +39,7 @@ function ReceiptModalInner({ sale, onClose }) {
     text += `--------------------------------\n`;
     sale.items.forEach((item) => {
       if (item.isWeighted) {
-        text += `${item.name}\n  ${item.qty.toFixed(3)} กก. x ${item.sellPrice.toFixed(2)} = ${item.subtotal.toFixed(2)} บ.\n`;
+        text += `${item.name}\n  ${item.qty.toFixed(4).replace(/0$/, '')} กก. x ${item.sellPrice.toFixed(2)} = ${item.subtotal.toFixed(2)} บ.\n`;
       } else {
         text += `${item.name}\n  ${item.qty} ${item.unit} x ${item.sellPrice.toFixed(2)} = ${item.subtotal.toFixed(2)} บ.\n`;
       }
@@ -116,7 +116,7 @@ function ReceiptModalInner({ sale, onClose }) {
                       @{item.sellPrice.toFixed(2)}
                     </span>
                     <span className="col-qty">
-                      {item.isWeighted ? `${item.qty.toFixed(3)} กก.` : `${item.qty} ${item.unit}`}
+                      {item.isWeighted ? `${item.qty.toFixed(4).replace(/0$/, '')} กก.` : `${item.qty} ${item.unit}`}
                     </span>
                     <span className="col-price">{item.subtotal.toFixed(2)}</span>
                   </div>

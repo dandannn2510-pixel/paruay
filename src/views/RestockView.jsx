@@ -70,7 +70,7 @@ export function RestockView({ onNavigate }) {
       return;
     }
 
-    const totalUnitsAdded = Number((rawQty * unitMultiplier).toFixed(3));
+    const totalUnitsAdded = Number((rawQty * unitMultiplier).toFixed(4).replace(/0$/, ''));
 
     const item = {
       batchId: 'batch_' + Date.now() + Math.random().toString(36).substr(2, 4),
@@ -246,7 +246,7 @@ export function RestockView({ onNavigate }) {
 
             {unitMultiplier > 1 && (
               <p className="text-xs text-primary mb-3">
-                ระบบจะแปลงเป็น: <strong>{Number((parseFloat(qtyInput || 0) * unitMultiplier).toFixed(3))} {selectedProduct?.unit}</strong> เข้าสต็อก
+                ระบบจะแปลงเป็น: <strong>{Number((parseFloat(qtyInput || 0) * unitMultiplier).toFixed(4).replace(/0$/, ''))} {selectedProduct?.unit}</strong> เข้าสต็อก
               </p>
             )}
 

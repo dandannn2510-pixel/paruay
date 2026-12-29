@@ -36,7 +36,7 @@ const ORDER_STATUS_TH = {
  */
 export function PublicOnlineShopView({ slug, onBack }) {
   const { getPublicStoreBySlug } = useAuth();
-  const { createOnlineOrder, onlineOrders } = useStore();
+  const { createOnlineOrder, onlineOrders, storeId } = useStore();
   const localStore = getPublicStoreBySlug(slug);
   const [cloudStore, setCloudStore] = useState(null);
   const [loadingStore, setLoadingStore] = useState(!localStore);
@@ -106,6 +106,8 @@ export function PublicOnlineShopView({ slug, onBack }) {
     );
   }
 
+  // Online orders currently live in the active store on this device only.
+  const canReserve = storeId === store.id;
   const addItem = (prod) => {
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.productId === prod.id);
@@ -131,6 +133,7 @@ export function PublicOnlineShopView({ slug, onBack }) {
   const handlePlaceOrder = (e) => {
     e.preventDefault();
     setError('');
+    if (!canReserve) return;
     const res = createOnlineOrder({
       customerName,
       customerPhone,
@@ -159,7 +162,7 @@ export function PublicOnlineShopView({ slug, onBack }) {
         <div className="landing-container landing-nav-inner">
           <div className="flex items-center gap-3">
             {onBack && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onBack}>
+              <button type="button" aria-label="กลับ" className="btn btn-secondary btn-sm" onClick={onBack}>
                 <ArrowLeft size={16} />
               </button>
             )}
@@ -189,7 +192,7 @@ export function PublicOnlineShopView({ slug, onBack }) {
           <div className="inline-alert inline-alert-success mb-4">
             <CheckCircle2 size={20} />
             <div>
-              <strong>ส่งคำสั่งซื้อแล้ว! เลขที่ {placedOrder.orderNumber}</strong>
+              <strong>บันทึกรายการในเครื่องนี้แล้ว เลขที่ {placedOrder.orderNumber}</strong>
               <div className="text-xs">
                 สถานะปัจจุบัน: <strong>{ORDER_STATUS_TH[liveOrderStatus] || liveOrderStatus}</strong> — ยอดรวม {formatBaht(placedOrder.total)} บาท
               </div>
@@ -274,7 +277,9 @@ export function PublicOnlineShopView({ slug, onBack }) {
               </div>
             )}
 
+            {!canReserve ? <p className="mt-3">รุ่นทดลองนี้ใช้ดูสินค้าและรวมราคาได้ หากต้องการสั่งซื้อ โปรดติดต่อร้านโดยตรง รายการในตะกร้ายังไม่ถูกส่งไปที่ร้าน</p> :
             <form onSubmit={handlePlaceOrder}>
+              <p className="mb-3">ทดสอบรับรายการที่เครื่องนี้เท่านั้น โปรดใช้ข้อมูลสมมติ</p>
               <div className="form-group">
                 <label className="form-label">ชื่อผู้รับ *</label>
                 <input type="text" className="form-control" value={customerName} onChange={(e) => setCustomerName(e.target.value)} required />
@@ -288,9 +293,9 @@ export function PublicOnlineShopView({ slug, onBack }) {
                 <input type="text" className="form-control" placeholder="เช่น มารับ 17:30 น." value={pickupNote} onChange={(e) => setPickupNote(e.target.value)} />
               </div>
               <button type="submit" className="btn btn-primary btn-large w-full" disabled={cart.length === 0}>
-                ยืนยันสั่งซื้อล่วงหน้า (รับที่ร้าน)
+                บันทึกรายการทดลองในเครื่อง
               </button>
-            </form>
+            </form>}
           </div>
         </div>
       </div>

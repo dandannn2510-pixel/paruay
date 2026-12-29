@@ -1,4 +1,4 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useEffect, useState, lazy, Suspense } from 'react';
 import {
   ShoppingCart,
   LayoutDashboard,
@@ -57,7 +57,7 @@ const OnlineStoreManageView = lazy(() => import('./views/OnlineShopView').then((
 const PublicOnlineShopView = lazy(() => import('./views/OnlineShopView').then((m) => ({ default: m.PublicOnlineShopView })));
 const FreeToolsView = lazy(() => import('./views/FreeToolsView').then((m) => ({ default: m.FreeToolsView })));
 const HelpCenterView = lazy(() => import('./views/HelpCenterView').then((m) => ({ default: m.HelpCenterView })));
-const FeedbackView = lazy(() => import('./views/FeedbackView').then((m) => ({ default: m.FeedbackView })));
+import { FeedbackView } from './views/FeedbackView';
 const SuperAdminView = lazy(() => import('./views/SuperAdminView').then((m) => ({ default: m.SuperAdminView })));
 
 function parseInitialRoute() {
@@ -84,12 +84,15 @@ function parseInitialRoute() {
     };
   }
 
+  if (path === '/signup' || path === '/login') {
+    return { publicPage: path.slice(1), appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
+  }
   if (params.get('view') === 'help' || path === '/manual' || path === '/help') {
     return { publicPage: 'help', appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
   }
 
   if (params.get('view') === 'feedback' || path === '/feedback') {
-    return { publicPage: 'feedback', appView: 'feedback', pairCode: '', shopSlug: '', toolId: '' };
+    return { publicPage: 'feedback', appView: 'pos', pairCode: '', shopSlug: '', toolId: '' };
   }
 
   if (params.get('mode') === 'scanner' || params.has('scanner') || params.has('pair')) {
@@ -158,6 +161,42 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
 
+  const [feedbackOrigin, setFeedbackOrigin] = useState({ name: '' });
+  useEffect(() => {
+    const restore = e => {
+      setPublicPage(e.state?.page || parseInitialRoute().publicPage);
+      setIsMenuDrawerOpen(false);
+      document.body.scrollTop = 0;
+    };
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
+  const visit = (page, path) => {
+    window.history.replaceState({ page: publicPage, fromApp: window.history.state?.fromApp }, '', window.location.href);
+    window.history.pushState({ page, fromApp: true }, '', path);
+    setPublicPage(page);
+    document.body.scrollTop = 0;
+  };
+  const openFeedback = () => {
+    const name = ['help','tools','shop'].includes(publicPage) ? publicPage
+      : needsOnboarding ? 'onboarding' : isAuthenticated ? (canAccessView(userRole,currentView,currentUser?.isPlatformAdmin) ? currentView : 'pos') : 'public_' + publicPage;
+    setFeedbackOrigin({ name });
+    visit('feedback', '/feedback');
+    window.scrollTo(0, 0);
+  };
+  const returnHome = () => {
+    window.history.replaceState({}, '', '/');
+    document.body.scrollTop = 0;
+    setPublicPage('landing');
+    window.scrollTo(0, 0);
+  };
+  const openManual = () => {
+    setIsMenuDrawerOpen(false);
+    visit('help', '/manual');
+    window.scrollTo(0, 0);
+  };
+  const reportButton = <FloatingFeedbackButton onClick={openFeedback} />;
+
   // 1. Standalone Public Routes (Accessible WITHOUT login)
   if (publicPage === 'scanner_direct') {
     return (
@@ -177,9 +216,10 @@ export default function App() {
           slug={publicShopSlug}
           onBack={() => {
             setPublicShopSlug('');
-            setPublicPage('landing');
+            returnHome();
           }}
         />
+        {reportButton}
       </Suspense>
     );
   }
@@ -192,6 +232,7 @@ export default function App() {
           onBack={() => setPublicPage('landing')}
           onStartSignup={() => setPublicPage('signup')}
         />
+        {reportButton}
       </Suspense>
     );
   }
@@ -200,8 +241,8 @@ export default function App() {
     return (
       <Suspense fallback={<ViewFallback />}>
         <FeedbackView
-          onBack={() => setPublicPage('landing')}
-          currentViewName={isAuthenticated ? currentView : 'public_landing'}
+          onBack={() => window.history.state?.fromApp ? window.history.back() : returnHome()}
+          currentViewName={feedbackOrigin.name}
           standalone
         />
       </Suspense>
@@ -212,11 +253,10 @@ export default function App() {
     return (
       <Suspense fallback={<ViewFallback />}>
         <HelpCenterView
-          onBack={() => setPublicPage('landing')}
-          onStartSignup={() => setPublicPage('signup')}
-          onOpenFeedback={() => setPublicPage('feedback')}
+          onBack={() => window.history.state?.fromApp ? window.history.back() : returnHome()}
+          onStartSignup={!isAuthenticated ? () => visit('signup', '/signup') : null}
+          onOpenFeedback={openFeedback}
         />
-        <FloatingFeedbackButton onClick={() => setPublicPage('feedback')} />
       </Suspense>
     );
   }
@@ -225,14 +265,17 @@ export default function App() {
   if (!isAuthenticated) {
     if (publicPage === 'login' || publicPage === 'signup') {
       return (
+        <>
         <AuthView
           initialMode={publicPage}
-          onBack={() => setPublicPage('landing')}
+          onBack={returnHome}
           onEnterDemo={() => {
+            returnHome();
             enterDemoMode(ROLES.STORE_OWNER);
             setCurrentView('pos');
           }}
         />
+        {reportButton}</>
       );
     }
 
@@ -242,6 +285,7 @@ export default function App() {
           onStartSignup={() => setPublicPage('signup')}
           onStartLogin={() => setPublicPage('login')}
           onEnterDemo={() => {
+            returnHome();
             enterDemoMode(ROLES.STORE_OWNER);
             setCurrentView('pos');
           }}
@@ -249,21 +293,31 @@ export default function App() {
             setPublicToolId('barcode-lookup');
             setPublicPage('tools');
           }}
-          onOpenHelp={() => setPublicPage('help')}
-          onOpenFeedback={() => setPublicPage('feedback')}
+          onOpenHelp={openManual}
+          onOpenFeedback={openFeedback}
           onOpenPublicShop={(slug) => {
             setPublicShopSlug(slug);
             setPublicPage('shop');
           }}
         />
-        <FloatingFeedbackButton onClick={() => setPublicPage('feedback')} />
+        {reportButton}
       </>
     );
   }
 
   // 3. Authenticated User without a Store -> 4-Step Store Onboarding
+  if (needsOnboarding && currentUser?.isPlatformAdmin && currentView !== 'onboarding') {
+    return <Suspense fallback={<ViewFallback />}>
+      <div className="admin-standalone">
+        <button type="button" onClick={() => setCurrentView('onboarding')}>สร้างร้าน</button>
+        <button type="button" onClick={signOut}>ออกจากระบบ</button>
+      </div>
+      <SuperAdminView />
+    </Suspense>;
+  }
   if (needsOnboarding) {
     return (
+      <>
       <OnboardingView
         onComplete={({ setupMethod }) => {
           if (setupMethod === 'product_hub' || setupMethod === 'import_excel') {
@@ -274,6 +328,7 @@ export default function App() {
           setIsGuideModalOpen(true);
         }}
       />
+      {reportButton}</>
     );
   }
 
@@ -310,7 +365,13 @@ export default function App() {
 
   const handleNavClick = (viewId) => {
     if (!canAccessView(userRole, viewId, currentUser?.isPlatformAdmin)) return;
+    if (viewId === 'feedback') {
+      setIsMenuDrawerOpen(false);
+      openFeedback();
+      return;
+    }
     playClickSound();
+    document.querySelector('.app-main-content')?.scrollTo(0, 0);
     setCurrentView(viewId);
     setIsMenuDrawerOpen(false);
   };
@@ -318,17 +379,23 @@ export default function App() {
   return (
     <div className="app-container">
       {/* Isolated Demo Mode Banner */}
+      {!isDemoMode && (
+        <div className="beta-status">
+          <strong>รุ่นทดลองฟรี</strong>
+          <button type="button" onClick={openFeedback}>เจอปัญหาหรือใช้ยากตรงไหน? บอกเราได้เลย</button>
+        </div>
+      )}
       {isDemoMode && (
         <div className="demo-top-banner" role="status">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="demo-banner-tag">ร้านตัวอย่าง</span>
-            <span>คุณกำลังทดลองใช้งานในร้านตัวอย่าง ข้อมูลแยกจากร้านค้าจริง</span>
+            <span className="hide-on-mobile">ทดลองใช้ฟรี · ข้อมูลแยกจากร้านจริง · ใช้ติดขัด กดแจ้งปัญหาได้เลย</span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               className="btn btn-secondary btn-xs"
-              onClick={() => resetDemoStore()}
+              onClick={() => { if (window.confirm('ล้างข้อมูลที่ลองทำในร้านตัวอย่าง แล้วเริ่มใหม่หรือไม่?')) resetDemoStore(); }}
             >
               <RotateCcw size={13} />
               <span>เริ่มทดลองใหม่</span>
@@ -337,11 +404,11 @@ export default function App() {
               type="button"
               className="btn btn-primary btn-xs"
               onClick={() => {
+                window.history.replaceState({}, '', '/signup');
                 signOut();
-                setPublicPage('signup');
               }}
             >
-              สร้างร้านจริงฟรี
+              สร้างร้านฟรี
             </button>
           </div>
         </div>
@@ -389,6 +456,7 @@ export default function App() {
         </div>
 
         <div className="header-right-badges">
+          {safeView === 'pos' && <FloatingFeedbackButton compact onClick={openFeedback} />}
           {/* Online / Cloud Sync Status Button (click to sync immediately across devices) */}
           <button
             type="button"
@@ -404,7 +472,7 @@ export default function App() {
             style={{ cursor: 'pointer', border: 'none' }}
           >
             {isOnline ? <Wifi size={14} /> : <WifiOff size={14} />}
-            <span className="hide-on-mobile">
+            <span className={pendingSyncCount || cloudSyncStatus === 'attention' ? '' : 'hide-on-mobile'}>
               {!isOnline
                 ? 'ออฟไลน์'
                 : cloudSyncStatus === 'syncing'
@@ -414,7 +482,7 @@ export default function App() {
                 : pendingSyncCount > 0
                 ? `รอซิงก์ ${pendingSyncCount}`
                 : activeStore?.cloudBacked
-                ? 'ซิงก์คลาวด์แล้ว'
+                ? cloudSyncStatus === 'connected' ? 'เชื่อมคลาวด์แล้ว' : 'กำลังตรวจสอบ'
                 : 'พร้อมขาย'}
             </span>
           </button>
@@ -484,15 +552,17 @@ export default function App() {
       <div className="app-workspace-shell">
         <aside className={`desktop-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label="เมนูร้านค้า">
           <nav className="sidebar-nav-list">
-            {visibleMenuItems.map((item) => {
+            {visibleMenuItems.map((item, index) => {
               const Icon = item.icon;
               const isActive = safeView === item.id;
               return (
                 <button
                   key={item.id}
+                  data-group-start={index > 0 && visibleMenuItems[index-1].group !== item.group || undefined}
                   type="button"
                   className={`sidebar-nav-btn ${isActive ? 'active' : ''}`}
                   onClick={() => handleNavClick(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   title={item.label}
                 >
                   <Icon size={18} className="shrink-0" />
@@ -515,11 +585,11 @@ export default function App() {
             <button
               type="button"
               className="sidebar-nav-btn"
-              onClick={() => setPublicPage('help')}
-              title="ช่วยเหลือ"
+              onClick={openManual}
+              title="คู่มือใช้งาน"
             >
               <BookOpen size={18} className="shrink-0" />
-              {!sidebarCollapsed && <span className="sidebar-nav-label">ช่วยเหลือ</span>}
+              {!sidebarCollapsed && <span className="sidebar-nav-label">คู่มือใช้งาน</span>}
             </button>
           </div>
         </aside>
@@ -532,7 +602,7 @@ export default function App() {
             />
           )}
           <Suspense fallback={<ViewFallback />}>
-            {safeView === 'pos' && <PosView onOpenMenu={() => setIsMenuDrawerOpen(true)} />}
+            {safeView === 'pos' && <PosView />}
             {safeView === 'mobileScanner' && (
               <MobileScannerView initialPairCode={initial.pairCode} onExit={() => handleNavClick('pos')} />
             )}
@@ -557,7 +627,7 @@ export default function App() {
             {safeView === 'feedback' && (
               <FeedbackView
                 onBack={() => handleNavClick('pos')}
-                currentViewName={currentView}
+                currentViewName=""
                 standalone={false}
               />
             )}
@@ -567,13 +637,7 @@ export default function App() {
       </div>
 
       {/* Floating Feedback Button (hidden inside full-screen camera scanner & feedback page itself) */}
-      {safeView !== 'mobileScanner' && safeView !== 'feedback' && (
-        <FloatingFeedbackButton
-          compact={safeView === 'pos'}
-          shiftUp={safeView === 'pos'}
-          onClick={() => handleNavClick('feedback')}
-        />
-      )}
+      {!['mobileScanner','feedback','pos'].includes(safeView) && reportButton}
 
       {/* Interactive 5-Step Walkthrough Modal */}
       <InteractiveGuideModal
@@ -600,6 +664,7 @@ export default function App() {
             </div>
 
             <div className="drawer-menu-list">
+              <button type="button" className="drawer-menu-item" onClick={openManual}><BookOpen size={18} /> คู่มือใช้งาน</button>
               {visibleMenuItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = safeView === item.id;

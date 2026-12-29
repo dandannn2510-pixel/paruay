@@ -1,326 +1,232 @@
-import React, { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  Send,
-  CheckCircle2,
-  AlertCircle,
-  Bug,
-  HelpCircle,
-  Lightbulb,
-  MessageSquare,
-  MonitorSmartphone,
-  Clock,
+  ArrowLeft, Send, CheckCircle2, AlertCircle, Bug, HelpCircle,
+  Lightbulb, MessageSquare, Clock, RotateCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
-  TICKET_TYPES,
-  TICKET_SEVERITIES,
-  TICKET_STATUS_LABELS,
-  submitFeedbackTicket,
-  listLocalFeedbackTickets,
+  TICKET_TYPES, TICKET_SEVERITIES, submitFeedbackTicket,
+  listLocalFeedbackTickets, removeLocalFeedbackTicket, retryFeedbackTicket,
 } from '../services/feedbackService';
 import { BETA_BADGE_LABEL } from '../utils/plans';
+import '../styles/feedback.css';
 
-const TYPE_ICONS = {
-  bug: Bug,
-  usability: HelpCircle,
-  feature: Lightbulb,
-  comment: MessageSquare,
+const TYPE_ICONS = { bug: Bug, usability: HelpCircle, feature: Lightbulb, comment: MessageSquare };
+const EXAMPLES = {
+  bug: ['กล้องสแกนไม่เปิด', 'ที่หน้าขาย พอกดสแกนแล้วหน้าจอเป็นสีดำ แม้จะอนุญาตให้ใช้กล้องแล้ว'],
+  usability: ['หาปุ่มพักบิลไม่เจอ', 'ตอนมีลูกค้ารอหลายคน อยากให้ปุ่มพักบิลอยู่ใกล้ปุ่มเก็บเงิน'],
+  feature: ['อยากพิมพ์รายการของใกล้หมด', 'จะได้เอารายการไปเช็กตอนซื้อของเข้าร้าน'],
+  comment: ['ใช้พารวยวันแรก', 'ชอบตรงไหน มีอะไรอยากให้ปรับ บอกเราได้เลย'],
 };
 
-export function FeedbackView({ onBack, currentViewName = '', standalone = true }) {
+export function FeedbackView(props) {
   const { currentUser, activeStore } = useAuth();
+  const scope = [currentUser?.id || 'guest', activeStore?.id || ''].join(':');
+  return <FeedbackForm key={scope} {...props} scope={scope} />;
+}
 
+function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }) {
   const [ticketType, setTicketType] = useState('bug');
   const [severity, setSeverity] = useState('normal');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
-  const [reporterName, setReporterName] = useState(currentUser?.fullName || '');
-  const [contactInfo, setContactInfo] = useState(currentUser?.email || '');
-  const [includeDeviceInfo, setIncludeDeviceInfo] = useState(true);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState('');
-  const [resultBanner, setResultBanner] = useState(null);
-  const [history, setHistory] = useState(() => listLocalFeedbackTickets());
+  const [reporterName, setReporterName] = useState('');
+  const [contactInfo, setContactInfo] = useState('');
+  const [includeDeviceInfo, setIncludeDeviceInfo] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [history, setHistory] = useState(() => listLocalFeedbackTickets(scope));
+  const noticeRef = useRef(null);
+  useEffect(() => {
+    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [notice]);
+  const example = EXAMPLES[ticketType];
+  const pending = history.filter(t => !t.syncedToCloud);
+  const sent = history.filter(t => t.syncedToCloud);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    setResultBanner(null);
-
-    if (!subject.trim() || !message.trim()) {
-      setError('กรุณากรอกหัวข้อและรายละเอียดที่พบ');
-      return;
-    }
-
-    setIsSubmitting(true);
+  const send = async (retryId) => {
+    if (busy) return;
+    setBusy(retryId || 'new');
+    setNotice(null);
     try {
-      const res = await submitFeedbackTicket({
-        ticketType,
-        severity,
-        subject,
-        message,
-        reporterName,
-        reporterEmail: currentUser?.email || '',
-        contactInfo,
-        currentView: currentViewName,
-        storeId: activeStore?.id && !activeStore?.isDemo ? activeStore.id : null,
-        userId: currentUser?.id && currentUser.id !== 'demo_user' ? currentUser.id : null,
-        includeDeviceInfo,
-      });
-
-      if (!res.ok) {
-        setError(res.error || 'ส่งข้อมูลไม่สำเร็จ');
+      const result = retryId
+        ? await retryFeedbackTicket(scope, retryId)
+        : await submitFeedbackTicket({
+            scope, ticketType, severity, subject, message, reporterName,
+            contactInfo, currentView: currentViewName, includeDeviceInfo,
+          });
+      setHistory(listLocalFeedbackTickets(scope));
+      if (!result.ok) {
+        setNotice({ kind: 'danger', text: result.error });
         return;
       }
-
-      setHistory(listLocalFeedbackTickets());
-      setSubject('');
-      setMessage('');
-      setResultBanner({
-        syncedToCloud: res.syncedToCloud,
-        text: res.syncedToCloud
-          ? 'ส่งข้อความถึงทีมงานเรียบร้อยแล้ว ขอบคุณที่ช่วยทดสอบและบอกปัญหาให้เรารู้ครับ'
-          : 'บันทึกไว้ในเครื่องนี้แล้ว (ยังไม่สามารถส่งเข้าเซิร์ฟเวอร์ได้ในตอนนี้ — กรุณาลองส่งใหม่เมื่อออนไลน์)',
-      });
+      if (!retryId) {
+        setSubject('');
+        setMessage('');
+        setContactInfo('');
+        setReporterName('');
+        setIncludeDeviceInfo(false);
+        setSeverity('normal');
+      }
+      if (result.syncedToCloud) {
+        const warning = !result.savedLocally && retryId
+          ? ' แต่ล้างรายการที่รอส่งในแท็บนี้ไม่ได้ กรุณาอย่าส่งซ้ำ'
+          : '';
+        setNotice({ kind: 'success', text: 'ทีมงานได้รับเรื่องแล้ว เลขรับเรื่อง #' + result.ticket.id.slice(0, 8) + ' ขอบคุณที่ช่วยปรับปรุงพารวย' + warning });
+      } else {
+        setNotice({ kind: 'warning', text: result.error + ' เก็บข้อความไว้ในแท็บนี้แล้ว กด “ลองส่งอีกครั้ง” ก่อนปิดแท็บ' });
+      }
+    } catch {
+      setNotice({ kind: 'danger', text: 'ส่งไม่สำเร็จ กรุณาคัดลอกข้อความไว้แล้วลองอีกครั้ง' });
     } finally {
-      setIsSubmitting(false);
+      setBusy('');
     }
   };
 
-  const innerContent = (
-    <div className="feedback-page-grid">
-      {/* Left: Form */}
-      <div className="pos-card-box">
-        <div className="feedback-beta-note">
-          <span className="beta-tag">{BETA_BADGE_LABEL}</span>
-          <p>
-            ตอนนี้พารวยเปิดให้ทดลองใช้ฟรีเพื่อให้ทุกคนช่วยลองใช้งานจริง
-            ถ้ากดแล้วไม่ติด ขึ้นข้อความงงๆ หรืออยากให้เพิ่มอะไร พิมพ์บอกเราสั้นๆ ได้เลยครับ
-          </p>
-        </div>
-
-        {resultBanner && (
-          <div className={`inline-alert ${resultBanner.syncedToCloud ? 'inline-alert-success' : 'inline-alert-warning'} mb-4`}>
-            <CheckCircle2 size={18} />
-            <span>{resultBanner.text}</span>
-          </div>
-        )}
-
-        {error && (
-          <div className="inline-alert inline-alert-danger mb-4">
-            <AlertCircle size={18} />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="feedback-form">
-          <div className="form-group">
-            <label className="form-label">เรื่องที่ต้องการแจ้ง</label>
-            <div className="feedback-type-grid">
-              {TICKET_TYPES.map((t) => {
-                const Icon = TYPE_ICONS[t.id] || MessageSquare;
-                const active = ticketType === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`feedback-type-btn ${active ? 'active' : ''}`}
-                    onClick={() => setTicketType(t.id)}
-                  >
-                    <Icon size={16} />
-                    <span>{t.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {ticketType === 'bug' && (
-            <div className="form-group">
-              <label className="form-label">กระทบการใช้งานมากแค่ไหน</label>
-              <div className="feedback-sev-row">
-                {TICKET_SEVERITIES.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`feedback-sev-btn ${severity === s.id ? 'active' : ''}`}
-                    onClick={() => setSeverity(s.id)}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="fb-subject">หัวข้อสั้นๆ *</label>
-            <input
-              id="fb-subject"
-              type="text"
-              className="form-control"
-              placeholder="เช่น สแกนบาร์โค้ดบน iPhone ไม่ติด, กดพักบิลแล้วรายการหาย"
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              maxLength={120}
-              required
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="fb-message">รายละเอียด (เกิดตอนทำอะไรอยู่ / อยากให้เป็นแบบไหน) *</label>
-            <textarea
-              id="fb-message"
-              className="form-control"
-              rows={5}
-              placeholder="เล่าแบบภาษาปกติได้เลยครับ เช่น เข้าหน้าไหน กดปุ่มไหน แล้วเจออะไร หรือใช้มือถือรุ่นอะไร"
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              maxLength={2000}
-              required
-            />
-          </div>
-
-          <div className="form-row">
-            <div className="form-group flex-1">
-              <label className="form-label" htmlFor="fb-name">ชื่อหรือชื่อร้าน (ไม่บังคับ)</label>
-              <input
-                id="fb-name"
-                type="text"
-                className="form-control"
-                placeholder="เช่น ป้าแดง ร้านชำซอย 5"
-                value={reporterName}
-                onChange={(e) => setReporterName(e.target.value)}
-              />
-            </div>
-            <div className="form-group flex-1">
-              <label className="form-label" htmlFor="fb-contact">อีเมล / LINE / เบอร์ติดต่อกลับ (ไม่บังคับ)</label>
-              <input
-                id="fb-contact"
-                type="text"
-                className="form-control"
-                placeholder="เผื่อทีมงานทักกลับไปแจ้งตอนแก้เสร็จ"
-                value={contactInfo}
-                onChange={(e) => setContactInfo(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <label className="feedback-device-opt">
-            <input
-              type="checkbox"
-              checked={includeDeviceInfo}
-              onChange={(e) => setIncludeDeviceInfo(e.target.checked)}
-            />
-            <MonitorSmartphone size={15} className="shrink-0" />
-            <span>แนบข้อมูลอุปกรณ์เบื้องต้น (ขนาดจอ, ชนิดเบราว์เซอร์, หน้าที่เปิดอยู่) เพื่อให้ทีมงานไล่ปัญหาได้เร็วขึ้น — ไม่ส่งรหัสผ่านหรือยอดขาย</span>
-          </label>
-
-          <button
-            type="submit"
-            className="btn btn-primary btn-large w-full"
-            disabled={isSubmitting || !subject.trim() || !message.trim()}
-          >
-            <Send size={17} />
-            <span>{isSubmitting ? 'กำลังส่ง...' : 'ส่งเรื่องให้ทีมงาน'}</span>
-          </button>
-        </form>
-      </div>
-
-      {/* Right: Tips & Local History */}
-      <div className="feedback-side-col">
-        <div className="pos-card-box mb-4">
-          <h3 className="card-box-title">เขียนแบบไหนช่วยให้แก้ไวสุด</h3>
-          <ul className="manual-clean-list text-sm">
-            <li>บอกชื่อหน้าที่พบปัญหา เช่น หน้าขาย, กล้องสแกน, รายการสินค้า</li>
-            <li>บอกอุปกรณ์ที่ใช้ เช่น iPhone Safari, Android Chrome, iPad, คอม</li>
-            <li>ถ้ามีข้อความ error ขึ้นหน้าจอ คัดลอกมาวางในช่องรายละเอียดได้เลย</li>
-          </ul>
-        </div>
-
-        <div className="pos-card-box">
-          <h3 className="card-box-title">
-            <Clock size={17} className="text-primary" />
-            <span>เรื่องที่คุณส่งจากเครื่องนี้ ({history.length})</span>
-          </h3>
-          {history.length === 0 ? (
-            <p className="text-sm text-muted">ยังไม่มีรายการที่ส่งจากเครื่องนี้</p>
-          ) : (
-            <div className="feedback-history-list">
-              {history.slice(0, 8).map((item) => (
-                <div key={item.id} className="feedback-history-item">
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <strong className="text-sm truncate">{item.subject}</strong>
-                    <span className={`status-pill ${item.status === 'resolved' ? 'status-normal' : 'status-low'}`}>
-                      {TICKET_STATUS_LABELS[item.status] || item.status}
-                    </span>
-                  </div>
-                  <p className="text-xs text-muted truncate mb-1">{item.message}</p>
-                  <div className="text-xs text-muted flex justify-between">
-                    <span>{new Date(item.created_at).toLocaleString('th-TH')}</span>
-                    <span>{item.syncedToCloud ? 'ส่งถึงทีมงานแล้ว' : 'รอส่งจากเครื่อง'}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-
-  if (!standalone) {
-    return (
-      <div className="page-shell">
-        <div className="section-header">
-          <div className="flex items-center gap-3">
-            {onBack && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onBack}>
-                <ArrowLeft size={16} />
-                <span>กลับ</span>
-              </button>
-            )}
-            <div>
-              <h2>แจ้งปัญหาและข้อเสนอแนะ</h2>
-              <p className="section-subtitle">ช่วยกันบอกจุดที่ติดขัด หรืออยากให้เพิ่มอะไรในช่วงทดลองใช้ฟรี</p>
-            </div>
-          </div>
-        </div>
-        {innerContent}
-      </div>
-    );
-  }
+  const discard = (id) => {
+    if (!window.confirm('ลบข้อความที่รอส่งออกจากแท็บนี้ใช่ไหม')) return;
+    if (!removeLocalFeedbackTicket(scope, id)) {
+      setNotice({ kind: 'danger', text: 'ลบข้อความไม่ได้ กรุณาตรวจสอบพื้นที่เก็บข้อมูลของเบราว์เซอร์' });
+      return;
+    }
+    setHistory(listLocalFeedbackTickets(scope));
+    setNotice(null);
+  };
 
   return (
-    <div className="landing-shell">
-      <header className="landing-nav">
-        <div className="landing-container landing-nav-inner">
-          <div className="flex items-center gap-3">
-            {onBack && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onBack}>
-                <ArrowLeft size={16} />
-                <span>กลับ</span>
-              </button>
-            )}
-            <div className="landing-brand">
-              <img src="/logo.png" alt="พารวย" className="landing-logo" />
-              <div className="landing-brand-text">
-                <span className="landing-brand-name">แจ้งปัญหาและข้อเสนอแนะ</span>
-                <span className="landing-brand-sub">พารวย POS — {BETA_BADGE_LABEL}</span>
+      <section className="fb-page" aria-labelledby="fb-title">
+        <div className="fb-navigation">
+          {onBack && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onBack} disabled={Boolean(busy)}>
+              <ArrowLeft size={16} aria-hidden="true" /> กลับ
+            </button>
+          )}
+          {standalone && <img src="/logo.png" alt="พารวย" width="34" height="34" />}
+          <span className="beta-tag">{BETA_BADGE_LABEL}</span>
+        </div>
+        <h1 id="fb-title">แจ้งปัญหาและข้อเสนอแนะ</h1>
+        <p className="fb-intro">พารวยเปิดให้ใช้ฟรีในช่วงทดลอง ถ้าเจอจุดที่ติดขัดหรือมีไอเดียให้ร้านทำงานง่ายขึ้น เล่าให้เราฟังได้เลย</p>
+        <div className="feedback-page-grid">
+          <form className="pos-card-box" onSubmit={event => { event.preventDefault(); send(); }}>
+            <fieldset className="feedback-form" disabled={Boolean(busy)}>
+              <div role="group" aria-labelledby="fb-type">
+                <p className="form-label" id="fb-type">อยากบอกเราเรื่องอะไร</p>
+                <div className="feedback-type-grid">
+                  {TICKET_TYPES.map(t => {
+                    const Icon = TYPE_ICONS[t.id];
+                    const selected = ticketType === t.id;
+                    return (
+                      <button type="button" key={t.id} aria-pressed={selected}
+                        className={`feedback-type-btn ${selected ? 'active' : ''}`}
+                        onClick={() => { setTicketType(t.id); setNotice(null); }}>
+                        <Icon size={17} aria-hidden="true" />{t.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          </div>
-        </div>
-      </header>
 
-      <main className="landing-container py-6">
-        <div className="mb-5">
-          <h1 className="text-2xl font-bold mb-1">เจอปัญหาตรงไหน บอกเราได้เลย</h1>
-          <p className="text-muted text-sm">ทุกข้อความส่งตรงถึงผู้ดูแลระบบ เพื่อปรับปรุงพารวยให้ใช้งานง่ายขึ้นสำหรับร้านค้าจริง</p>
+              {ticketType === 'bug' && (
+                <div role="group" aria-labelledby="fb-severity">
+                  <p className="form-label" id="fb-severity">กระทบงานในร้านแค่ไหน</p>
+                  <div className="feedback-sev-row">
+                    {TICKET_SEVERITIES.map(s => (
+                      <button type="button" key={s.id} aria-pressed={severity === s.id}
+                        className={`feedback-sev-btn ${severity === s.id ? 'active' : ''}`}
+                        onClick={() => setSeverity(s.id)}>
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="form-label" htmlFor="fb-subject">หัวข้อสั้น ๆ *</label>
+                <input id="fb-subject" className="form-control" type="text" required maxLength={120}
+                  placeholder={`เช่น ${example[0]}`} value={subject}
+                  onChange={event => { setSubject(event.target.value); setNotice(null); }} />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="fb-message">รายละเอียด *</label>
+                <textarea id="fb-message" className="form-control" rows={4} required maxLength={2000}
+                  aria-describedby="fb-privacy" placeholder={example[1]}
+                  value={message} onChange={event => setMessage(event.target.value)} />
+                <p id="fb-privacy">อย่าใส่รหัสผ่าน รหัส PIN คีย์ส่วนตัว หรือข้อมูลลูกค้า</p>
+              </div>
+
+              <div className="fb-fields">
+                <div>
+                  <label className="form-label" htmlFor="fb-name">ชื่อเล่น (ไม่บังคับ)</label>
+                  <input id="fb-name" type="text" className="form-control" maxLength={120} value={reporterName}
+                    onChange={event => setReporterName(event.target.value)} />
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="fb-contact">ช่องทางติดต่อกลับ (ไม่บังคับ)</label>
+                  <input id="fb-contact" type="text" className="form-control" maxLength={320} value={contactInfo}
+                    placeholder="อีเมล เบอร์โทร หรือ LINE" onChange={event => setContactInfo(event.target.value)} />
+                </div>
+              </div>
+              <label className="feedback-device-opt">
+                <input type="checkbox" checked={includeDeviceInfo} onChange={event => setIncludeDeviceInfo(event.target.checked)} />
+                <span>แนบชื่อเบราว์เซอร์ ขนาดหน้าจอ และชื่อหน้าที่ใช้ เพื่อช่วยหาสาเหตุ</span>
+              </label>
+              <button type="submit" className="btn btn-primary btn-large w-full">
+                <Send size={17} aria-hidden="true" />
+                {busy === 'new' ? 'กำลังส่ง…' : 'ส่งเรื่องให้ทีมงาน'}
+              </button>
+            </fieldset>
+            {notice && (
+              <div role="status" ref={noticeRef} className={`inline-alert inline-alert-${notice.kind} fb-notice`}>
+                {notice.kind === 'success' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+                <span>{notice.text}</span>
+              </div>
+            )}
+          </form>
+
+          <aside className="fb-side">
+            {pending.length > 0 && (
+              <section className="pos-card-box">
+                <h2><Clock size={18} />รอส่ง ({pending.length})</h2>
+                <p>เมื่อเชื่อมต่อได้แล้วให้ลองส่งอีกครั้งก่อนปิดแท็บ</p>
+                {pending.map(item => (
+                  <div className="fb-row" key={item.id}>
+                    <details>
+                      <summary>{item.subject}</summary>
+                      <p>{item.message}</p>
+                    </details>
+                    <div className="fb-actions">
+                      <button type="button" className="btn btn-secondary btn-sm" disabled={Boolean(busy)}
+                        onClick={() => send(item.id)}>
+                        <RotateCw size={15} />{busy === item.id ? 'กำลังส่ง…' : 'ลองส่งอีกครั้ง'}
+                      </button>
+                      <button type="button" className="text-link-btn" disabled={Boolean(busy)}
+                        onClick={() => discard(item.id)}>ลบ</button>
+                    </div>
+                  </div>
+                ))}
+              </section>
+            )}
+            <section className="pos-card-box">
+              <h2>ลองเขียนแบบนี้ก็ได้</h2>
+              <p className="fb-example">{example[1]}</p>
+              <p>ถ้ามีข้อความเตือน บอกเราด้วยว่าขึ้นว่าอะไร จะช่วยให้ทีมงานลองทำตามได้ง่ายขึ้น</p>
+            </section>
+            {sent.length > 0 && (
+              <section className="pos-card-box">
+                <h2><CheckCircle2 size={18} />ส่งถึงทีมงานแล้ว</h2>
+                <p>แสดงการส่งล่าสุดในแท็บนี้ สูงสุด 10 รายการ</p>
+                {sent.map(item => (
+                  <div className="fb-row" key={item.id}>
+                    <strong>{TICKET_TYPES.find(t => t.id === item.ticket_type)?.label}</strong>
+                    <p>#{item.id.slice(0, 8)} · {new Date(item.created_at).toLocaleString('th-TH')}</p>
+                  </div>
+                ))}
+              </section>
+            )}
+            <p className="fb-storage">หากส่งไม่สำเร็จ ข้อความและช่องทางติดต่อจะอยู่ในแท็บนี้ชั่วคราว หากใช้เครื่องร่วมกันให้ลบเรื่องที่รอส่งหรือปิดแท็บหลังใช้งาน</p>
+          </aside>
         </div>
-        {innerContent}
-      </main>
-    </div>
+      </section>
   );
 }

@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { browserProject } from './production-site.js';
 import react from '@vitejs/plugin-react';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 
@@ -25,9 +26,14 @@ function stripQaAccountsInProduction(mode) {
 }
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => ({
-  plugins: [stripQaAccountsInProduction(mode), react(), basicSsl()],
-  server: {
-    host: true,
-  },
-}));
+export default defineConfig(({ mode }) => {
+  const {url, key} = browserProject({...process.env, ...loadEnv(mode, process.cwd())});
+  return {
+    define: url && key ? {
+      "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(url),
+      "import.meta.env.VITE_SUPABASE_ANON_KEY": JSON.stringify(key),
+    } : {},
+    plugins: [stripQaAccountsInProduction(mode), react(), basicSsl()],
+    server: { host: true },
+  };
+});

@@ -1,5 +1,5 @@
-import React, { useState, useRef } from 'react';
-import { Banknote, QrCode, CheckCircle2, X, Upload, AlertTriangle, RotateCcw, Split, Users, BookMarked, Zap } from 'lucide-react';
+import React, { useState } from 'react';
+import { Banknote, QrCode, CheckCircle2, X, AlertTriangle, RotateCcw, Split, Users, BookMarked, Zap } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { playClickSound, playErrorBuzz } from '../utils/sound';
 import { bahtToSatang, satangToBaht, calcChangeSatang, formatSatang } from '../utils/money';
@@ -11,7 +11,7 @@ export function PaymentModal(props) {
 }
 
 function PaymentModalInner({ onClose, onCompleteSale }) {
-  const { cart, settings, setSettings, userRole, verifyAdminPin, customers } = useStore();
+  const { cart, settings, userRole, verifyAdminPin, customers } = useStore();
 
   // Payment method: 'cash' | 'promptpay' | 'split' | 'credit' (ลงบัญชีเชื่อ)
   const [method, setMethod] = useState('cash');
@@ -51,7 +51,7 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
   const splitSumSatang = splitCashSatang + splitTransferSatang;
   const splitChangeInfo = calcChangeSatang(splitSumSatang, netTotalSatang);
 
-  const qrFileInputRef = useRef(null);
+  const [qrBroken, setQrBroken] = useState(false);
 
   const additiveBills = [
     { label: '+20', val: 20 },
@@ -108,19 +108,6 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
       playErrorBuzz();
       setPinError('รหัส PIN เจ้าของร้านไม่ถูกต้อง');
     }
-  };
-
-  const handleQrFileUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (event.target?.result) {
-        setSettings((prev) => ({ ...prev, permanentQrImage: String(event.target.result) }));
-        playClickSound();
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleConfirmPayment = () => {
@@ -185,7 +172,7 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
     }
   };
 
-  const currentQrSrc = settings.permanentQrImage || '/qr-promptpay.png';
+  const currentQrSrc = !qrBroken && settings.permanentQrImage?.startsWith('data:image/') ? settings.permanentQrImage : '';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -254,11 +241,11 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
               onClick={handleOneTapExactCash}
             >
               <Zap size={17} />
-              <span>รับเงินสดพอดี ({formatSatang(netTotalSatang)} ฿) — จบเลยใน 1 แตะ</span>
+              <span>รับเงินสดพอดี ({formatSatang(netTotalSatang)} ฿) และบันทึกทันที</span>
             </button>
 
             <div className="form-group">
-              <label className="form-label">หรือแตะบวกแบงก์ที่ลูกค้ารับมา (เช่น กด +100 แล้ว +20 = 120)</label>
+              <label className="form-label">เงินสดที่รับมา (พิมพ์ยอดหรือแตะบวกทีละใบ)</label>
               <div className="big-input-wrapper">
                 <input
                   type="number"
@@ -332,29 +319,23 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
         {method === 'promptpay' && (
           <div className="promptpay-tab-body text-center">
             <div className="permanent-qr-display-card">
-              <div className="qr-image-container">
+              {currentQrSrc ? <div className="qr-image-container">
                 <img
                   src={currentQrSrc}
                   alt="คิวอาร์โค้ดร้าน"
                   className="permanent-qr-img"
-                  onError={(e) => { e.currentTarget.src = '/qr-promptpay.png'; }}
+                  onError={() => setQrBroken(true)}
                 />
-              </div>
+              </div> : <p className="mb-3">ยังไม่มีป้าย QR ที่ใช้ได้บนเครื่องนี้<br />ใช้ป้ายจริงของร้าน หรือให้เจ้าของร้านอัปโหลดในเมนูตั้งค่าร้าน</p>}
               <div className="qr-bottom-amount">
                 <span className="text-muted text-xs">ยอดโอน</span>
                 <div className="qr-target-price tabular-nums">{formatSatang(netTotalSatang)} <small>บาท</small></div>
               </div>
             </div>
             <p className="text-xs text-muted mt-2">
-              กรุณาตรวจสอบสลิปหรือยอดเงินเข้าบัญชีธนาคารจริงก่อนกดบันทึก (ระบบยังไม่ได้เชื่อมตรวจสอบสลิปอัตโนมัติ)
+              ตรวจชื่อผู้รับและยอดเงินเข้าบัญชีร้านก่อนกดยืนยัน พารวยไม่ได้ตรวจยอดกับธนาคาร
             </p>
-            <div className="qr-upload-tool mt-2">
-              <input ref={qrFileInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleQrFileUpload} />
-              <button type="button" className="btn btn-ghost btn-sm text-xs" onClick={() => qrFileInputRef.current?.click()}>
-                <Upload size={14} />
-                <span>เปลี่ยนรูปป้าย QR ร้าน</span>
-              </button>
-            </div>
+
           </div>
         )}
 

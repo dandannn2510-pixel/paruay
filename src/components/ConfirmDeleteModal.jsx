@@ -163,7 +163,7 @@ function ConfirmDeleteModalInner({
               <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-600" />
               <div>
                 <strong className="block font-bold">
-                  ยังมีสินค้าคงเหลือในคลัง {product.isWeighted ? stockVal.toFixed(3) : stockVal}{' '}
+                  ยังมีสินค้าคงเหลือในคลัง {product.isWeighted ? stockVal.toFixed(4).replace(/0$/, '') : stockVal}{' '}
                   {product.unit}
                 </strong>
                 <span>

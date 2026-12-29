@@ -134,10 +134,10 @@ export const VIEW_REQUIRED_PERMISSION = {
 
 export function canAccessView(role, viewId, isPlatformAdmin = false) {
   if (viewId === 'superAdmin') {
-    return Boolean(isPlatformAdmin || normalizeRole(role) === ROLES.PLATFORM_ADMIN);
+    return isPlatformAdmin === true;
   }
   const req = VIEW_REQUIRED_PERMISSION[viewId];
-  if (!req) return true;
+  if (!req) return viewId === 'feedback';
   return hasPermission(role, req);
 }
 

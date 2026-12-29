@@ -10,10 +10,8 @@ import {
   PauseCircle,
   CheckCircle2,
   Scale,
-  Sparkles,
   ArrowRight,
   RotateCcw,
-  Menu,
   Edit,
   Smartphone,
   Printer,
@@ -47,9 +45,12 @@ import {
   createScannerHost,
 } from '../services/remoteScannerService';
 
-export function PosView({ onOpenMenu }) {
+import { hasPermission, PERMISSIONS } from '../utils/rbac';
+
+export function PosView() {
   const {
     products,
+    userRole,
     categories,
     cart,
     parkedBills,
@@ -66,6 +67,8 @@ export function PosView({ onOpenMenu }) {
     addProduct,
   } = useStore();
 
+  const canEdit = hasPermission(userRole, PERMISSIONS.PRODUCT_CREATE_EDIT);
+  const canRefund = hasPermission(userRole, PERMISSIONS.POS_REFUND_VOID);
   const stockTrackingOn = settings.stockTrackingEnabled !== false;
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -346,7 +349,7 @@ export function PosView({ onOpenMenu }) {
             </p>
           </div>
           <div className="flex items-center gap-1">
-            <button
+            {canRefund && <button
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={handleQuickUndoLastSale}
@@ -354,7 +357,7 @@ export function PosView({ onOpenMenu }) {
             >
               <Undo2 size={14} />
               <span>ยกเลิกบิลนี้</span>
-            </button>
+            </button>}
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -374,19 +377,13 @@ export function PosView({ onOpenMenu }) {
       <div className="pos-catalog-panel">
         <div className="pos-top-bar">
           <div className="search-and-scan-group">
-            {onOpenMenu && (
-              <button type="button" className="btn-menu-drawer hide-on-desktop" onClick={onOpenMenu} title="เปิดเมนู">
-                <Menu size={20} />
-              </button>
-            )}
-
             <div className="pos-search-wrapper">
               <Search className="search-icon" size={18} />
               <input
                 ref={searchInputRef}
                 type="text"
                 className="pos-search-input"
-                placeholder="ค้นหาชื่อสินค้า หรือยิงบาร์โค้ด (F2)..."
+                aria-label="ค้นหาชื่อสินค้าหรือบาร์โค้ด" placeholder="ค้นหาสินค้าหรือบาร์โค้ด"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -441,14 +438,14 @@ export function PosView({ onOpenMenu }) {
               >
                 <Plus size={17} />
                 <span className="btn-text-responsive">
-                  เพิ่มของ{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}
+                  {canEdit ? 'เพิ่มของ' : 'เครื่องมือ'}{canEdit && incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}
                 </span>
                 <ChevronDown size={14} />
               </button>
 
               {isToolsMenuOpen && (
                 <div className="pos-tools-menu" onClick={() => setIsToolsMenuOpen(false)}>
-                  <button type="button" className="pos-tools-item" onClick={() => setIsEasyAddOpen(true)}>
+                  {canEdit && <><button type="button" className="pos-tools-item" onClick={() => setIsEasyAddOpen(true)}>
                     <Plus size={15} />
                     <span>เพิ่มสินค้าใหม่เข้าร้าน</span>
                   </button>
@@ -457,9 +454,9 @@ export function PosView({ onOpenMenu }) {
                     <span>สแกนเพิ่มสินค้าต่อเนื่อง{incompleteQueue.length > 0 ? ` (${incompleteQueue.length})` : ''}</span>
                   </button>
                   <button type="button" className="pos-tools-item" onClick={() => setIsTwoShotOpen(true)}>
-                    <Sparkles size={15} />
-                    <span>ถ่าย 2 รูปเพิ่มสินค้า (AI)</span>
-                  </button>
+                    <Camera size={15} />
+                    <span>ถ่ายฉลากและบาร์โค้ด</span>
+                  </button></>}
                   <button
                     type="button"
                     className="pos-tools-item"
@@ -546,7 +543,7 @@ export function PosView({ onOpenMenu }) {
               {cat.name}
             </button>
           ))}
-          <button
+          {hasPermission(userRole, PERMISSIONS.SETTINGS_MANAGE) && <button
             type="button"
             className={`pos-mode-pill ${!stockTrackingOn ? 'is-pos-only' : ''}`}
             onClick={() => {
@@ -559,7 +556,7 @@ export function PosView({ onOpenMenu }) {
             title="สลับระหว่างโหมดคุมสต็อก กับ โหมดคิดเงินอย่างเดียว (ไม่นับชิ้น)"
           >
             <span>{stockTrackingOn ? 'โหมด: คุมสต็อก' : 'โหมด: คิดเงินอย่างเดียว (ไม่คุมสต็อก)'}</span>
-          </button>
+          </button>}
         </div>
 
         {/* Product Grid */}
@@ -593,8 +590,9 @@ export function PosView({ onOpenMenu }) {
                   <div
                     key={p.id}
                     className={`product-pos-card ${isOutOfStock ? 'out-of-stock' : ''}`}
-                    onClick={() => handleProductClick(p)}
                   >
+                    <button type="button" className="select-product" onClick={() => handleProductClick(p)}
+                      aria-label={'เลือก ' + p.name + ' ' + p.sellPrice + ' บาทต่อ' + p.unit} />
                     <div className="card-image-wrap">
                       <img
                         src={getProductPhotoUrl(p)}
@@ -624,17 +622,17 @@ export function PosView({ onOpenMenu }) {
                           {Number(p.sellPrice || 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
                           <small className="unit-label"> ฿/{p.unit}</small>
                         </span>
-                        <button
+                        {canEdit && <button
                           type="button"
                           className="btn-quick-price-edit"
-                          title="แก้ราคาเร็ว"
+                          aria-label={'แก้ราคา ' + p.name} title="แก้ราคาเร็ว"
                           onClick={(e) => {
                             e.stopPropagation();
                             setEditingPriceProduct(p);
                           }}
                         >
                           <Edit size={12} />
-                        </button>
+                        </button>}
                       </div>
 
                       {stockTrackingOn && (() => {
@@ -721,8 +719,8 @@ export function PosView({ onOpenMenu }) {
           {cart.length === 0 ? (
             <div className="cart-empty-state">
               <ShoppingCart size={34} className="text-muted" />
-              <p>ยังไม่มีสินค้าในบิล</p>
-              <small className="text-muted">แตะสินค้าหรือสแกนบาร์โค้ดเพื่อเริ่มคิดเงิน</small>
+              <p>บิลใหม่</p>
+              <small className="text-muted">แตะสินค้าหรือสแกนบาร์โค้ดเพื่อเพิ่มลงบิล</small>
             </div>
           ) : (
             <div className="cart-items-list">
@@ -743,7 +741,7 @@ export function PosView({ onOpenMenu }) {
                   <div className="cart-row-controls">
                     {item.isWeighted ? (
                       <span className="weighted-qty font-bold tabular-nums">
-                        {Number(item.qty).toFixed(3)} {item.unit}
+                        {Number(item.qty).toFixed(4).replace(/0$/, '')} {item.unit}
                       </span>
                     ) : (
                       <div className="discrete-qty-stepper">

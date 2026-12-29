@@ -1,29 +1,17 @@
-/**
- * feedbackService.js
- * Beta Feedback & Issue Report service.
- * Writes directly to Supabase `public.support_tickets` (Migration 004),
- * with honest local fallback when offline or before Migration 004 is applied.
- */
+import { createClient } from '@supabase/supabase-js';
 
-import { getSupabaseClient } from '../utils/supabase.js';
-import { isValidUuid } from './cloudStore.js';
-
-const LOCAL_TICKETS_KEY = 'paruay_beta_feedback_local_v1';
 export const APP_BETA_VERSION = 'beta-2.0';
-
 export const TICKET_TYPES = [
-  { id: 'bug', label: 'แจ้งบั๊ก / ใช้งานไม่ได้' },
-  { id: 'usability', label: 'ใช้งานยาก / งงตรงนี้' },
-  { id: 'feature', label: 'อยากให้เพิ่มฟีเจอร์' },
-  { id: 'comment', label: 'ความคิดเห็นทั่วไป' },
+  { id: 'bug', label: 'ใช้งานไม่ได้' },
+  { id: 'usability', label: 'ใช้งานยาก' },
+  { id: 'feature', label: 'อยากให้เพิ่ม' },
+  { id: 'comment', label: 'ความคิดเห็น' },
 ];
-
 export const TICKET_SEVERITIES = [
   { id: 'low', label: 'เล็กน้อย' },
-  { id: 'normal', label: 'ปานกลาง' },
-  { id: 'high', label: 'เร่งด่วน (ขายของไม่ได้)' },
+  { id: 'normal', label: 'พอใช้ต่อได้' },
+  { id: 'high', label: 'ทำงานต่อไม่ได้' },
 ];
-
 export const TICKET_STATUS_LABELS = {
   open: 'ใหม่',
   in_progress: 'กำลังดู',
@@ -31,144 +19,163 @@ export const TICKET_STATUS_LABELS = {
   closed: 'ปิดแล้ว',
 };
 
-function readLocalTickets() {
+// Reports belong to the platform. Never use a merchant's custom project or session.
+let inbox;
+function platformInbox() {
+  const url = import.meta.env.VITE_SUPABASE_URL;
+  const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  if (!url || !key) return null;
+  inbox ??= createClient(url, key, {
+    auth: {
+      storageKey: 'paruay_public_feedback',
+      autoRefreshToken: false,
+      persistSession: false,
+      detectSessionInUrl: false,
+    },
+  });
+  return inbox;
+}
+
+// Keep only the current tab's unsent reports and a few receipts. Never share
+// history across store accounts or use the old, unscoped localStorage archive.
+const historyKey = (scope) => 'paruay_feedback_v2:' + scope;
+
+export function listLocalFeedbackTickets(scope) {
   try {
-    const raw = localStorage.getItem(LOCAL_TICKETS_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const records = JSON.parse(sessionStorage.getItem(historyKey(scope)) || '[]');
+    return Array.isArray(records) ? records.filter(item => typeof item?.id === 'string') : [];
   } catch {
     return [];
   }
 }
 
-function writeLocalTickets(list) {
+function saveHistory(scope, records) {
   try {
-    localStorage.setItem(LOCAL_TICKETS_KEY, JSON.stringify(list.slice(0, 100)));
+    sessionStorage.setItem(historyKey(scope), JSON.stringify(records));
+    return true;
   } catch {
-    // ignore quota errors
+    return false;
   }
 }
 
-export function collectSafeDeviceInfo(currentView = '') {
+export function removeLocalFeedbackTicket(scope, id) {
+  return saveHistory(scope, listLocalFeedbackTickets(scope).filter(t => t.id !== id));
+}
+
+export function collectSafeDeviceInfo(currentView) {
   if (typeof window === 'undefined') return {};
+  const ua = window.navigator.userAgent || '';
+  const browser =
+    /Edg/i.test(ua) ? 'Edge' :
+    /Firefox|FxiOS/i.test(ua) ? 'Firefox' :
+    /Chrome|CriOS/i.test(ua) ? 'Chrome' :
+    /Safari/i.test(ua) ? 'Safari' : 'อื่น ๆ';
   return {
-    screen: `${window.innerWidth}x${window.innerHeight}`,
-    userAgent: (navigator.userAgent || '').slice(0, 180),
-    language: navigator.language || '',
-    online: navigator.onLine !== false,
-    view: currentView || '',
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+    browser,
+    screen: window.innerWidth + 'x' + window.innerHeight,
+    view: /^[a-zA-Z_]{1,40}$/.test(currentView || '') ? currentView : '',
   };
 }
 
+function ticketId() {
+  if (globalThis.crypto.randomUUID) return crypto.randomUUID();
+  // Plain HTTP on a LAN may lack randomUUID even when getRandomValues is available.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+// Whitelist fields on retries too. A visitor can edit their browser storage.
+function payloadFor(record) {
+  const info = record.device_info || {};
+  return {
+    id: record.id,
+    subject: record.subject,
+    message: record.message,
+    ticket_type: record.ticket_type,
+    severity: record.severity,
+    reporter_name: record.reporter_name,
+    contact_info: record.contact_info,
+    page_path: info.view || '',
+    device_info: info,
+    app_version: record.app_version,
+  };
+}
+
+async function send(record, client, retry) {
+  if (globalThis.navigator?.onLine === false) return 'อุปกรณ์นี้ยังไม่ได้เชื่อมต่ออินเทอร์เน็ต';
+  try {
+    const supabase = client ?? platformInbox();
+    if (!supabase) return 'ระบบรับเรื่องยังไม่ได้เปิดใช้งาน';
+    const request = supabase.from('support_tickets').insert(payloadFor(record));
+    if (globalThis.AbortSignal?.timeout) request.abortSignal(AbortSignal.timeout(12000));
+    const { error } = await request;
+    // The original request may have committed before its response was lost.
+    if (!error || (retry && error.code === '23505' && error.message?.includes('support_tickets_pkey'))) {
+      return '';
+    }
+  } catch {
+    // Never show raw database errors, project URLs or authentication details.
+  }
+  return 'ยังยืนยันการรับเรื่องจากทีมงานไม่ได้';
+}
+
+async function deliver(scope, record, client, retry = false) {
+  const error = await send(record, client, retry);
+  const rest = listLocalFeedbackTickets(scope).filter(t => t.id !== record.id);
+  const saved = error ? record : {
+    id: record.id, ticket_type: record.ticket_type, created_at: record.created_at, syncedToCloud: true,
+  };
+  const all = [saved, ...rest];
+  const pending = all.filter(t => !t.syncedToCloud);
+  const receipts = all.filter(t => t.syncedToCloud).slice(0, 10);
+  const savedLocally = saveHistory(scope, [...pending, ...receipts]);
+  if (error && !savedLocally) {
+    return { ok: false, error: error + ' และเบราว์เซอร์เก็บข้อความไว้ไม่ได้ กรุณาคัดลอกข้อความก่อนออกจากหน้านี้' };
+  }
+  return { ok: true, syncedToCloud: !error, savedLocally, error, ticket: saved };
+}
+
 export async function submitFeedbackTicket({
+  scope,
   ticketType = 'bug',
   severity = 'normal',
   subject = '',
   message = '',
   reporterName = '',
-  reporterEmail = '',
   contactInfo = '',
   currentView = '',
-  storeId = null,
-  userId = null,
-  includeDeviceInfo = true,
-}) {
-  const cleanSubject = String(subject || '').trim();
-  const cleanMessage = String(message || '').trim();
-
-  if (!cleanSubject || !cleanMessage) {
-    return { ok: false, error: 'กรุณากรอกหัวข้อและรายละเอียดปัญหา' };
+  includeDeviceInfo = false,
+}, client) {
+  const title = subject.trim();
+  const details = message.trim();
+  if (!title || !details) return { ok: false, error: 'กรุณากรอกหัวข้อและรายละเอียด' };
+  if (title.length > 120 || details.length > 2000 || reporterName.length > 120 || contactInfo.length > 320) {
+    return { ok: false, error: 'ข้อความยาวเกินไป กรุณาเขียนให้สั้นลง' };
   }
-
-  const deviceInfo = includeDeviceInfo ? collectSafeDeviceInfo(currentView) : {};
-  const pagePath =
-    typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '';
-
-  const localRecord = {
-    id: 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+  if (!TICKET_TYPES.some(t => t.id === ticketType) || !TICKET_SEVERITIES.some(s => s.id === severity)) {
+    return { ok: false, error: 'กรุณาเลือกประเภทเรื่องและระดับผลกระทบอีกครั้ง' };
+  }
+  const record = {
+    id: ticketId(),
     ticket_type: ticketType,
-    severity,
-    subject: cleanSubject,
-    message: cleanMessage,
-    reporter_name: String(reporterName || '').trim(),
-    reporter_email: String(reporterEmail || '').trim(),
-    contact_info: String(contactInfo || '').trim(),
-    page_path: pagePath,
+    severity: ticketType === 'bug' ? severity : 'normal',
+    subject: title,
+    message: details,
+    reporter_name: reporterName.trim(),
+    contact_info: contactInfo.trim(),
+    device_info: includeDeviceInfo ? collectSafeDeviceInfo(currentView) : {},
     app_version: APP_BETA_VERSION,
-    device_info: deviceInfo,
-    status: 'open',
-    admin_note: '',
     created_at: new Date().toISOString(),
     syncedToCloud: false,
   };
-
-  const supabase = getSupabaseClient();
-  let syncedToCloud = false;
-  let cloudError = '';
-
-  if (supabase && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-    try {
-      const payload = {
-        store_id: isValidUuid(storeId) ? storeId : null,
-        user_id: isValidUuid(userId) ? userId : null,
-        ticket_type: ticketType,
-        severity,
-        subject: cleanSubject,
-        message: cleanMessage,
-        reporter_name: localRecord.reporter_name,
-        reporter_email: localRecord.reporter_email,
-        contact_info: localRecord.contact_info,
-        page_path: pagePath,
-        app_version: APP_BETA_VERSION,
-        device_info: deviceInfo,
-        status: 'open',
-      };
-
-      const { error } = await supabase.from('support_tickets').insert(payload);
-      if (!error) {
-        syncedToCloud = true;
-      } else {
-        // Fallback for older Migration 001 table before Migration 004 columns exist
-        if (/column .* does not exist/i.test(error.message || '')) {
-          const fallbackRes = await supabase.from('support_tickets').insert({
-            store_id: isValidUuid(storeId) ? storeId : null,
-            user_id: isValidUuid(userId) ? userId : null,
-            subject: `[${ticketType}] ${cleanSubject}`,
-            message: `${cleanMessage}\n\nติดต่อกลับ: ${localRecord.contact_info || localRecord.reporter_email || '-'}`,
-            status: 'open',
-          });
-          if (!fallbackRes.error) {
-            syncedToCloud = true;
-          } else {
-            cloudError = fallbackRes.error.message;
-          }
-        } else {
-          cloudError = error.message;
-        }
-      }
-    } catch (err) {
-      cloudError = err?.message || 'ส่งข้อมูลเข้าเซิร์ฟเวอร์ไม่สำเร็จ';
-    }
-  }
-
-  localRecord.syncedToCloud = syncedToCloud;
-  const existing = readLocalTickets();
-  writeLocalTickets([localRecord, ...existing]);
-
-  return {
-    ok: true,
-    syncedToCloud,
-    cloudError,
-    ticket: localRecord,
-  };
+  return deliver(scope, record, client);
 }
 
-export function listLocalFeedbackTickets() {
-  return readLocalTickets();
-}
-
-export function updateLocalFeedbackTicket(id, patch) {
-  const list = readLocalTickets().map((t) => (t.id === id ? { ...t, ...patch } : t));
-  writeLocalTickets(list);
-  return list;
+export async function retryFeedbackTicket(scope, id, client) {
+  const record = listLocalFeedbackTickets(scope).find(t => t.id === id && !t.syncedToCloud);
+  if (!record) return { ok: false, error: 'ไม่พบเรื่องที่รอส่งในแท็บนี้' };
+  return deliver(scope, record, client, true);
 }

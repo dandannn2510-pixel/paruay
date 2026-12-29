@@ -7,14 +7,14 @@
 // Common packaging noise patterns to filter out
 const NOISE_PATTERNS = [
   /^(exp|mfd|bbf|bb|lot|no\.|วันหมดอายุ|ผลิต|ควรบริโภคก่อน)/i,
-  /^\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}$/, // Date
+  /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/, // Date
   /^\d{8,14}$/, // Barcode
   /(kcal|แคลอรี|กิโลแคลอรี|พลังงาน|ไขมัน|โซเดียม|น้ำตาล|protein|fat|sodium|sugar)/i,
   /(ส่วนประกอบ|ข้อมูลสำหรับผู้แพ้|อย\.|อย|fda|gmp|haccp)/i,
   /(net\s*wt|น้ำหนักสุทธิ|ปริมาตรสุทธิ|ขนาดบรรจุ)/i,
   /(www\.|\.com|\.co\.th|facebook|line|tel|โทร)/i,
   /^\d+\s*(g|kg|ml|l|กรัม|กิโลกรัม|มล\.|ลิตร)$/i,
-  /^[0-9\W]+$/, // Only numbers and symbols
+  /^[^\p{L}]+$/u, // Only numbers and symbols, retaining Thai letters
 ];
 
 /**
@@ -84,7 +84,7 @@ export function rankProductNames(rawLines) {
   scored.sort((a, b) => b.score - a.score);
 
   const candidates = scored.map((s) => s.text);
-  const bestName = candidates[0] || (rawLines[0] ? cleanLine(rawLines[0]) : '');
+  const bestName = candidates[0] || '';
 
   return {
     bestName,
@@ -100,6 +100,7 @@ async function tryNativeTextDetector(imageSource) {
     return null;
   }
 
+  let objectUrl;
   try {
     const detector = new window.TextDetector();
     let imgElement;
@@ -108,11 +109,11 @@ async function tryNativeTextDetector(imageSource) {
       imgElement = imageSource;
     } else {
       imgElement = new window.Image();
-      const url = typeof imageSource === 'string' ? imageSource : URL.createObjectURL(imageSource);
-      imgElement.src = url;
+      if (typeof imageSource !== 'string') objectUrl = URL.createObjectURL(imageSource);
       await new Promise((res, rej) => {
         imgElement.onload = res;
         imgElement.onerror = rej;
+        imgElement.src = objectUrl || imageSource;
       });
     }
 
@@ -122,6 +123,8 @@ async function tryNativeTextDetector(imageSource) {
     }
   } catch (err) {
     console.warn('Native TextDetector failed:', err);
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
   return null;
 }
@@ -130,31 +133,49 @@ async function tryNativeTextDetector(imageSource) {
  * Universal in-browser OCR using Tesseract.js
  */
 async function tryTesseractOcr(imageSource, onProgress) {
+  // On the first visit the worker and language data must be downloaded.
+  // A failed worker can otherwise leave the reader waiting indefinitely.
+  if (typeof window === 'undefined' || globalThis.navigator?.onLine === false) return null;
+  let worker;
+  let timeout;
+  let finished = false;
   try {
     const { createWorker } = await import('tesseract.js');
     onProgress?.({ status: 'กำลังโหลดระบบอ่านภาษา...', progress: 0.15 });
 
-    // Use Thai + English for grocery / convenience items in Thailand
-    const worker = await createWorker('tha+eng', 1, {
+    let rejectWorker;
+    const failed = new Promise((_, reject) => {
+      rejectWorker = reject;
+      timeout = setTimeout(() => reject(new Error('OCR timeout')), 15000);
+    });
+    const loading = createWorker('tha+eng', 1, {
+      errorHandler: rejectWorker,
       logger: (m) => {
-        if (m.status === 'recognizing text') {
+        if (!finished && m.status === 'recognizing text') {
           const pct = 0.3 + (m.progress || 0) * 0.65;
           onProgress?.({ status: 'กำลังอ่านตัวหนังสือบนฉลาก...', progress: pct });
         }
       },
     });
+    loading.then((loaded) => {
+      if (finished) return loaded.terminate();
+    }).catch(() => {});
+    worker = await Promise.race([loading, failed]);
 
     onProgress?.({ status: 'กำลังประมวลผลรูปฉลาก...', progress: 0.35 });
-    const ret = await worker.recognize(imageSource);
-    await worker.terminate();
+    const ret = await Promise.race([worker.recognize(imageSource), failed]);
 
     if (ret && ret.data && ret.data.text) {
       return ret.data.lines
         ? ret.data.lines.map((l) => l.text).filter(Boolean)
         : ret.data.text.split('\n').filter(Boolean);
     }
-  } catch (err) {
-    console.warn('Tesseract OCR failed:', err);
+  } catch {
+    return null;
+  } finally {
+    finished = true;
+    clearTimeout(timeout);
+    if (worker) await worker.terminate();
   }
   return null;
 }

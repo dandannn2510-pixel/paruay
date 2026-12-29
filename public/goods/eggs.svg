@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 80">
+  <ellipse cx="48" cy="70" rx="34" ry="4" fill="#e5d9bb"/>
+  <g fill="none" stroke="#28372f" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path fill="#bfddd0" d="M7 39H89L80 66H16Z"/><g transform="translate(26 15)"><path fill="#df9559" d="M-14 20C-14 11-6-3 0-3S14 11 14 20A14 14 0 0 1-14 20Z"/><path stroke="#fff3d3" stroke-width="3" d="M-7 13L-4 8"/></g><g transform="translate(66 15)"><path fill="#df9559" d="M-14 20C-14 11-6-3 0-3S14 11 14 20A14 14 0 0 1-14 20Z"/><path stroke="#fff3d3" stroke-width="3" d="M-7 13L-4 8"/></g><g transform="translate(46 26)"><path fill="#ffebc2" d="M-14 20C-14 11-6-3 0-3S14 11 14 20A14 14 0 0 1-14 20Z"/><path stroke="#fff3d3" stroke-width="3" d="M-7 13L-4 8"/></g><path fill="#88b9ac" d="M7 39L24 49L34 43L46 54L59 43L69 49L89 39L81 67H15Z"/><path d="M34 44L33 58M60 44L61 58"/></g>
+</svg>

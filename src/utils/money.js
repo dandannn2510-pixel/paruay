@@ -46,16 +46,16 @@ export function formatSatang(satang, options = {}) {
 }
 
 /**
- * Calculate line total in Satang from unit price (Satang) and quantity (supports weights to 3 decimals).
+ * Calculate line total in Satang from unit price (Satang) and quantity (supports weights to 4 decimals).
  * Optional per-line discount in Satang.
  */
 export function calcLineTotalSatang(unitPriceSatang, qty, itemDiscountSatang = 0) {
   const price = Math.round(Number(unitPriceSatang) || 0);
   const quantity = Number(qty) || 0;
   if (quantity <= 0 || price <= 0) return 0;
-  // Scale quantity by 1000 (gram precision) to avoid float error
-  const scaledQty = Math.round(quantity * 1000);
-  const gross = Math.round((price * scaledQty) / 1000);
+  // Scale quantity by 10000 (tenth of a gram) to avoid float error
+  const scaledQty = Math.round(quantity * 10000);
+  const gross = Math.round((price * scaledQty) / 10000);
   const discount = Math.max(0, Math.round(Number(itemDiscountSatang) || 0));
   return Math.max(0, gross - discount);
 }
@@ -126,7 +126,7 @@ export function toBaseUnitQty(qtySold, conversionRate = 1) {
  */
 export function formatStockBreakdown(stockBase, baseUnit = 'ชิ้น', packUnit = null, conversionRate = 1) {
   const qty = Number(stockBase) || 0;
-  const numStr = qty % 1 !== 0 ? qty.toFixed(3) : String(qty);
+  const numStr = qty % 1 !== 0 ? qty.toFixed(4).replace(/0$/, '') : String(qty);
   const primary = `เหลือ ${numStr} ${baseUnit}`;
 
   if (!packUnit || !conversionRate || conversionRate <= 1) {
@@ -136,7 +136,7 @@ export function formatStockBreakdown(stockBase, baseUnit = 'ชิ้น', packU
   // Strip embedded count/unit like "แพ็ก 12 ขวด" -> "แพ็ก" so it never reads "8 แพ็ก 12 ขวด 9 ขวด"
   const shortPackLabel = String(packUnit).trim().split(/\s+/)[0] || 'แพ็ก';
   const wholePacks = Math.floor(qty / conversionRate);
-  const remainder = Number((qty - wholePacks * conversionRate).toFixed(3));
+  const remainder = Number((qty - wholePacks * conversionRate).toFixed(4));
 
   if (wholePacks <= 0) {
     return { primary, breakdown: '' };

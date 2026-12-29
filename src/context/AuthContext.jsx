@@ -90,6 +90,7 @@ function recordLoginAttempt(success) {
 }
 
 export function AuthProvider({ children }) {
+  const [verifiedAdminId, setVerifiedAdminId] = useState(null);
   const [users, setUsers] = useState(() => safeJsonParse(localStorage.getItem(USERS_KEY), []));
   const [stores, setStores] = useState(() => safeJsonParse(localStorage.getItem(STORES_KEY), []));
   const [session, setSession] = useState(() => safeJsonParse(localStorage.getItem(SESSION_KEY), null));
@@ -143,8 +144,10 @@ export function AuthProvider({ children }) {
     if (!supabase) return;
     let active = true;
 
+    let authVersion = 0;
     async function hydrateCloudUser(cloudUser) {
       if (!active || !cloudUser) return;
+      const version = ++authVersion;
       try {
         const cleanEmail = String(cloudUser.email || '').toLowerCase();
         const displayName =
@@ -174,23 +177,26 @@ export function AuthProvider({ children }) {
 
         // Best-effort profile & cloud stores fetch (also reads server-side is_platform_admin flag!)
         const profRes = await ensureCloudProfile(cloudUser).catch(() => ({ ok: false, isPlatformAdmin: false }));
+        if (!active || version !== authVersion) return;
+        setVerifiedAdminId(profRes?.isPlatformAdmin ? cloudUser.id : null);
         if (profRes?.isPlatformAdmin) {
           setUsers((prev) =>
             prev.map((u) => (u.id === cloudUser.id ? { ...u, isPlatformAdmin: true } : u))
           );
         }
         const cloudStoresRes = await fetchUserCloudStores(cloudUser.id).catch(() => ({ ok: false, stores: [] }));
-        if (!active) return;
+        if (!active || version !== authVersion) return;
 
         let firstCloudStoreId = null;
-        if (cloudStoresRes.ok && cloudStoresRes.stores.length > 0) {
-          firstCloudStoreId = cloudStoresRes.stores[0].id;
+        if (cloudStoresRes.ok) {
+          firstCloudStoreId = cloudStoresRes.stores[0]?.id || null;
           // Replace stale local-only ghost stores for this cloud user with the authoritative Cloud stores!
           setStores((prev) => {
             const cloudIds = new Set(cloudStoresRes.stores.map((s) => s.id));
             const others = prev.filter(
               (s) =>
                 !cloudIds.has(s.id) &&
+                !(s.cloudBacked && (s.ownerId === cloudUser.id || s.members?.some(m => m.userId === cloudUser.id))) &&
                 !(s.ownerId === cloudUser.id && !s.cloudBacked && !/^[0-9a-f-]{36}$/i.test(String(s.id)))
             );
             return [...others, ...cloudStoresRes.stores];
@@ -224,17 +230,13 @@ export function AuthProvider({ children }) {
       }
     }
 
-    supabase.auth.getSession().then(({ data }) => {
-      if (active && data?.session?.user) {
-        hydrateCloudUser(data.session.user);
-      }
-    }).catch(() => {});
-
     const { data: authSub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && nextSession?.user) {
         hydrateCloudUser(nextSession.user);
-      } else if (event === 'SIGNED_OUT') {
+      } else if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !nextSession)) {
+        authVersion++;
+        setVerifiedAdminId(null);
         setSession((prev) => (prev?.authProvider === 'supabase' ? null : prev));
       }
     });
@@ -245,7 +247,7 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  const currentUser =
+  const storedUser =
     session?.mode === 'demo'
       ? {
           id: 'demo_user',
@@ -256,6 +258,8 @@ export function AuthProvider({ children }) {
           authProvider: 'demo',
         }
       : users.find((u) => u.id === session?.userId) || null;
+
+  const currentUser = storedUser && { ...storedUser, isPlatformAdmin: Boolean(verifiedAdminId && verifiedAdminId === storedUser.id && storedUser.authProvider === 'supabase') };
 
   const authMode =
     session?.mode === 'demo'
@@ -286,9 +290,8 @@ export function AuthProvider({ children }) {
             ],
             branches: [{ id: 'branch_demo_main', name: 'สาขาหลัก (ตัวอย่าง)', isPrimary: true }],
             subscription: {
-              planCode: 'pro',
-              status: 'trialing',
-              trialEndsAt: new Date(Date.now() + 14 * 86400000).toISOString(),
+              planCode: 'free',
+              status: 'active',
             },
           },
         ]
@@ -341,15 +344,21 @@ export function AuthProvider({ children }) {
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
           password,
-          options: { data: { full_name: fullName || '' } },
+          options: { data: { full_name: fullName || '' }, emailRedirectTo: window.location.origin + '/' },
         });
-        if (!error && data?.user?.id) {
+        if (error || !data?.user?.id) {
+          return { success: false, error: 'สมัครไม่สำเร็จ ลองตรวจอีเมลและรหัสผ่าน หากเคยสมัครแล้วให้เข้าสู่ระบบ' };
+        }
+        if (!data.session) {
+          return { success: true, verificationRequired: true };
+        }
+        if (data.session) {
           authProvider = 'supabase';
           remoteUserId = data.user.id;
           await ensureCloudProfile(data.user);
         }
       } catch {
-        // Fallback to local offline-first account
+        return { success: false, error: 'ติดต่อระบบสมัครสมาชิกไม่ได้ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่' };
       }
     }
 
@@ -376,7 +385,7 @@ export function AuthProvider({ children }) {
       createdAt: new Date().toISOString(),
     };
 
-    setUsers((prev) => [...prev, newUser]);
+    setUsers((prev) => [...prev.filter(u => u.id !== newUser.id), newUser]);
     setSession({
       mode: 'authenticated',
       authProvider,
@@ -414,6 +423,7 @@ export function AuthProvider({ children }) {
           const cloudStoresRes = await fetchUserCloudStores(data.user.id);
           const cloudStores = cloudStoresRes.ok ? cloudStoresRes.stores : [];
 
+          setVerifiedAdminId(profRes?.isPlatformAdmin ? data.user.id : null);
           const cloudUserRec = {
             id: data.user.id,
             email: cleanEmail,
@@ -449,7 +459,7 @@ export function AuthProvider({ children }) {
     }
 
     // 2. Local offline-first account verification (PBKDF2-HMAC-SHA256)
-    const user = users.find((u) => u.email === cleanEmail);
+    const user = users.find((u) => u.email === cleanEmail && u.authProvider !== 'supabase');
     if (!user) {
       recordLoginAttempt(false);
       return { success: false, error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' };
@@ -512,7 +522,7 @@ export function AuthProvider({ children }) {
 
   const signOut = async () => {
     const supabase = getSupabaseClient();
-    if (supabase) {
+    if (supabase && session?.authProvider === 'supabase') {
       try { await supabase.auth.signOut(); } catch { /* ignore */ }
     }
     setSession(null);
@@ -551,9 +561,10 @@ export function AuthProvider({ children }) {
     const supabase = getSupabaseClient();
     if (supabase) {
       try {
-        await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
           redirectTo: window.location.origin,
         });
+        if (error) return { success: false, error: 'ส่งอีเมลไม่ได้ กรุณาลองอีกครั้งภายหลัง' };
         return {
           success: true,
           message: 'หากอีเมลนี้ลงทะเบียนบนระบบคลาวด์ไว้ ลิงก์ตั้งรหัสผ่านใหม่ถูกส่งไปแล้ว',
@@ -629,7 +640,7 @@ export function AuthProvider({ children }) {
       } else {
         return {
           success: false,
-          error: `สร้างร้านบนคลาวด์ไม่สำเร็จ (${cloudRes.reason || 'โปรดรันไฟล์ migrations/003_fix_grants_and_cloud_sync.sql บน Supabase'})`,
+          error: 'บันทึกร้านบนคลาวด์ไม่ได้ ลองเช็กอินเทอร์เน็ตแล้วกดอีกครั้ง หากยังติดขัดให้กดแจ้งปัญหา',
         };
       }
     }
@@ -707,7 +718,7 @@ export function AuthProvider({ children }) {
     if ((target.branches?.length || 1) >= planInfo.plan.maxBranches) {
       return {
         success: false,
-        error: `แพ็กเกจ${planInfo.plan.nameTh} รองรับสูงสุด ${planInfo.plan.maxBranches} สาขา`,
+        error: 'ช่วงทดลองรองรับสูงสุด 5 สาขาต่อร้าน',
       };
     }
     const nextBranch = {
@@ -802,7 +813,7 @@ export function AuthProvider({ children }) {
   };
 
   const deleteCurrentAccount = async () => {
-    if (!currentUser || session?.mode === 'demo') return false;
+    if (!currentUser || currentUser.authProvider === 'supabase' || session?.mode === 'demo') return false;
     const uid = currentUser.id;
     setUsers((prev) => prev.filter((u) => u.id !== uid));
     setStores((prev) => prev.filter((s) => s.ownerId !== uid));

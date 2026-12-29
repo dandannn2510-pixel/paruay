@@ -1,4 +1,4 @@
--- ============================================================================
+                     -- ============================================================================
 -- PARUAY POS SaaS — Migration 003: Fix Schema/Table/Function GRANTs & get_my_stores RPC
 -- Fixes PostgreSQL error 42501 ("permission denied for table stores / system_health")
 -- on Supabase projects created with Publishable keys where SQL-created tables do not

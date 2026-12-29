@@ -97,7 +97,7 @@ export function InventoryView({ onNavigate }) {
   const handleQuickStockStep = (p, delta) => {
     playClickSound();
     const current = Number(p.stock) || 0;
-    const nextVal = Math.max(0, Number((current + delta).toFixed(3)));
+    const nextVal = Math.max(0, Number((current + delta).toFixed(4).replace(/0$/, '')));
     adjustStock({
       productId: p.id,
       countedStock: nextVal,
@@ -353,7 +353,7 @@ export function InventoryView({ onNavigate }) {
                             isOutOfStock ? 'text-danger' : isLowStock ? 'text-warning' : 'text-success'
                           }`}
                         >
-                          {p.isWeighted ? stockVal.toFixed(3) : stockVal} {p.unit}
+                          {p.isWeighted ? stockVal.toFixed(4).replace(/0$/, '') : stockVal} {p.unit}
                         </span>
                         <button
                           type="button"
@@ -478,7 +478,7 @@ export function InventoryView({ onNavigate }) {
                       <td className="text-right tabular-nums">{p.costPrice ? `${formatBaht(p.costPrice)} ฿` : '-'}</td>
                       <td className="text-right tabular-nums font-bold text-primary">{formatBaht(p.sellPrice)} ฿</td>
                       <td className="text-right tabular-nums font-bold">
-                        {p.isWeighted ? stockVal.toFixed(3) : stockVal} {p.unit}
+                        {p.isWeighted ? stockVal.toFixed(4).replace(/0$/, '') : stockVal} {p.unit}
                       </td>
                       <td>
                         <span className={`status-pill ${isDiscontinued ? 'status-error' : isOutOfStock ? 'status-out' : isLowStock ? 'status-low' : 'status-normal'}`}>

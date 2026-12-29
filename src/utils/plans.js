@@ -9,12 +9,10 @@
 export const PUBLIC_BETA_MODE = true;
 export const BETA_BADGE_LABEL = 'เวอร์ชันทดลองใช้ฟรี';
 export const BETA_NOTICE_TH =
-  'ตอนนี้พารวยเปิดให้ทดลองใช้ฟรีครบทุกฟังก์ชัน ยังไม่เก็บค่าใช้จ่าย หากเจอปัญหา ใช้งานติดขัด หรืออยากให้เพิ่มอะไร กดปุ่ม "แจ้งปัญหา" มุมขวาล่างได้เลยครับ';
+  'ตอนนี้พารวยเปิดให้ลองฟรี ถ้าเจอจุดที่ใช้ยาก ยอดไม่ตรง หรืออยากให้เพิ่มอะไร กด “แจ้งปัญหา” แล้วเล่าให้เราฟังได้เลย';
 
 export const PLAN_CODES = {
   FREE: 'free',
-  PRO: 'pro',
-  BUSINESS: 'business',
 };
 
 const ALL_BETA_FEATURES = {
@@ -71,34 +69,6 @@ export const DEFAULT_PLANS = {
           branchTransfer: false,
         },
   },
-  pro: {
-    code: 'pro',
-    nameTh: 'โปร',
-    badge: 'เร็วๆ นี้',
-    priceMonthlyBaht: 0,
-    maxStores: 5,
-    maxBranches: 5,
-    maxStaff: 25,
-    description: 'ยังไม่มีการเก็บเงินในช่วงทดลองใช้งาน',
-    highlights: [
-      'ครบทุกฟังก์ชันที่เปิดให้ใช้งานฟรีตอนนี้',
-    ],
-    features: ALL_BETA_FEATURES,
-  },
-  business: {
-    code: 'business',
-    nameTh: 'ธุรกิจ',
-    badge: 'เร็วๆ นี้',
-    priceMonthlyBaht: 0,
-    maxStores: 5,
-    maxBranches: 5,
-    maxStaff: 25,
-    description: 'ยังไม่มีการเก็บเงินในช่วงทดลองใช้งาน',
-    highlights: [
-      'ครบทุกฟังก์ชันที่เปิดให้ใช้งานฟรีตอนนี้',
-    ],
-    features: ALL_BETA_FEATURES,
-  },
 };
 
 export const PAYMENT_GATEWAY_STATUS = {
@@ -116,7 +86,8 @@ export function resolveEffectivePlan(subscription, plansCatalog = DEFAULT_PLANS,
     return {
       plan: {
         ...(plansCatalog.free || DEFAULT_PLANS.free),
-        nameTh: 'ทดลองใช้ฟรี (เปิดครบทุกฟังก์ชัน)',
+        nameTh: 'ทดลองใช้ฟรี',
+        priceMonthlyBaht: 0,
         maxBranches: 5,
         maxStaff: 25,
         features: ALL_BETA_FEATURES,
