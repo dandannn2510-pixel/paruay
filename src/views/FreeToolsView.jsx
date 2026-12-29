@@ -112,7 +112,7 @@ export function FreeToolsView({ initialTool = 'barcode-lookup', onBack, onStartS
   const generatedPattern = getEan13BinaryPattern(generatedCode);
 
   // Tool 8: Shop QR Code Generator
-  const [qrUrl, setQrUrl] = useState('https://paruay-rosy.vercel.app/?shop=demo-shop');
+  const [qrUrl, setQrUrl] = useState('https://www.paruay.top/?shop=demo-shop');
   const [qrDataUrl, setQrDataUrl] = useState('');
 
   useEffect(() => {

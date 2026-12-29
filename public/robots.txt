@@ -8,4 +8,4 @@ Disallow: /?view=dashboard
 Disallow: /?view=inventory
 Disallow: /api/
 
-Sitemap: https://paruay-rosy.vercel.app/sitemap.xml
+Sitemap: https://www.paruay.top/sitemap.xml

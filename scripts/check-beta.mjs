@@ -1,7 +1,7 @@
 // Read-only readiness check. Never upload photos, submit reports or print secrets.
 import { loadEnv } from 'vite';
 const env = loadEnv('production', process.cwd());
-const origin = process.argv[2] || 'https://paruay-rosy.vercel.app';
+const origin = process.argv[2] || 'https://www.paruay.top';
 async function check(label, url, test, options = {}) {
   try {
     const response = await fetch(url, {signal: AbortSignal.timeout(9000), redirect:'error', ...options});
