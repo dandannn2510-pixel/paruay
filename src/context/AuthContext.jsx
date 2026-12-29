@@ -18,6 +18,7 @@ import { hashSecret, verifySecret } from '../utils/crypto';
 import { ROLES, normalizeRole } from '../utils/rbac';
 import { DEFAULT_PLANS, resolveEffectivePlan } from '../utils/plans';
 import { ALLOW_QA_ACCOUNTS } from '../utils/env';
+import { CURRENT_TERMS_VERSION, CURRENT_PRIVACY_VERSION } from '../utils/legal';
 import {
   ensureCloudProfile,
   fetchUserCloudStores,
@@ -322,7 +323,7 @@ export function AuthProvider({ children }) {
   // --------------------------------------------------------------------------
   // Sign Up, Sign In (Supabase Primary -> PBKDF2 Local Offline Fallback)
   // --------------------------------------------------------------------------
-  const signUp = async ({ email, password, fullName }) => {
+  const signUp = async ({ email, password, fullName, termsAccepted = false, termsVersion = CURRENT_TERMS_VERSION, privacyVersion = CURRENT_PRIVACY_VERSION }) => {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { success: false, error: 'กรุณากรอกอีเมลให้ถูกต้อง' };
@@ -330,11 +331,15 @@ export function AuthProvider({ children }) {
     if (!password || password.length < 8) {
       return { success: false, error: 'รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร' };
     }
+    if (!termsAccepted) {
+      return { success: false, error: 'กรุณายอมรับข้อตกลงการทดลองใช้งานและนโยบายความเป็นส่วนตัวก่อนสมัคร' };
+    }
 
     if (users.some((u) => u.email === cleanEmail)) {
       return { success: false, error: 'อีเมลนี้สมัครใช้งานแล้ว กรุณาเข้าสู่ระบบ' };
     }
 
+    const acceptedAt = new Date().toISOString();
     let authProvider = 'local';
     let remoteUserId = null;
     const supabase = getSupabaseClient();
@@ -344,7 +349,15 @@ export function AuthProvider({ children }) {
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
           password,
-          options: { data: { full_name: fullName || '' }, emailRedirectTo: window.location.origin + '/' },
+          options: {
+            data: {
+              full_name: fullName || '',
+              terms_version: termsVersion,
+              privacy_version: privacyVersion,
+              terms_accepted_at: acceptedAt,
+            },
+            emailRedirectTo: window.location.origin + '/',
+          },
         });
         if (error || !data?.user?.id) {
           return { success: false, error: 'สมัครไม่สำเร็จ ลองตรวจอีเมลและรหัสผ่าน หากเคยสมัครแล้วให้เข้าสู่ระบบ' };
@@ -372,6 +385,9 @@ export function AuthProvider({ children }) {
       passwordHash: authProvider === 'supabase' ? '' : passwordHash,
       authProvider,
       emailVerified: authProvider === 'local',
+      termsVersion,
+      privacyVersion,
+      termsAcceptedAt: acceptedAt,
       // SECURITY: Never auto-grant platform_admin to public signups in production!
       isPlatformAdmin: false,
       devices: [
@@ -453,8 +469,15 @@ export function AuthProvider({ children }) {
           appendAudit('user_signin_cloud', 'profile', cloudUserRec.id, {}, cleanEmail);
           return { success: true, user: cloudUserRec, needsOnboarding: cloudStores.length === 0 };
         }
+        // SECURITY: In Production cloud mode, never fall back to local-only passwords after Supabase rejects credentials!
+        if (!ALLOW_QA_ACCOUNTS) {
+          recordLoginAttempt(false);
+          return { success: false, error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง (หรือยังไม่ได้ยืนยันอีเมล)' };
+        }
       } catch {
-        // Fall through to local offline check
+        if (!ALLOW_QA_ACCOUNTS) {
+          return { success: false, error: 'ติดต่อระบบเข้าสู่ระบบไม่ได้ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่' };
+        }
       }
     }
 
@@ -525,7 +548,75 @@ export function AuthProvider({ children }) {
     if (supabase && session?.authProvider === 'supabase') {
       try { await supabase.auth.signOut(); } catch { /* ignore */ }
     }
+    setVerifiedAdminId(null);
     setSession(null);
+  };
+
+  // Global session revocation across every logged-in device (Supabase Auth)
+  const signOutAllDevices = async () => {
+    const supabase = getSupabaseClient();
+    if (supabase && session?.authProvider === 'supabase') {
+      try {
+        await supabase.auth.signOut({ scope: 'global' });
+      } catch {
+        // fall through to clear local session
+      }
+    }
+    appendAudit('sessions_revoked_global', 'profile', currentUser?.id || '', {}, currentUser?.email || '');
+    setVerifiedAdminId(null);
+    setSession(null);
+    return { success: true };
+  };
+
+  // Standard 2FA / MFA (TOTP) helpers backed by Supabase Auth
+  const getMfaStatus = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase || session?.authProvider !== 'supabase') {
+      return { supported: false, enabled: false, factors: [] };
+    }
+    try {
+      const { data, error } = await supabase.auth.mfa.listFactors();
+      if (error) return { supported: true, enabled: false, factors: [], error: error.message };
+      const totp = Array.isArray(data?.totp) ? data.totp : [];
+      const verified = totp.filter((f) => f.status === 'verified');
+      return { supported: true, enabled: verified.length > 0, factors: totp, verifiedCount: verified.length };
+    } catch (err) {
+      return { supported: false, enabled: false, factors: [], error: err?.message || '' };
+    }
+  }, [session?.authProvider]);
+
+  const enrollMfaTotp = async (friendlyName = 'PARUAY Authenticator') => {
+    const supabase = getSupabaseClient();
+    if (!supabase || session?.authProvider !== 'supabase') {
+      return { success: false, error: '2FA ใช้ได้กับบัญชีคลาวด์ Supabase เท่านั้น' };
+    }
+    const { data, error } = await supabase.auth.mfa.enroll({ factorType: 'totp', friendlyName });
+    if (error) return { success: false, error: error.message };
+    return { success: true, factorId: data.id, qrCode: data.totp?.qr_code, secret: data.totp?.secret };
+  };
+
+  const verifyMfaTotp = async (factorId, code) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return { success: false, error: 'ไม่พบการเชื่อมต่อคลาวด์' };
+    const { data: challenge, error: chErr } = await supabase.auth.mfa.challenge({ factorId });
+    if (chErr) return { success: false, error: chErr.message };
+    const { error: verErr } = await supabase.auth.mfa.verify({
+      factorId,
+      challengeId: challenge.id,
+      code: String(code || '').trim(),
+    });
+    if (verErr) return { success: false, error: 'รหัส 6 หลักไม่ถูกต้อง ลองใหม่อีกครั้ง' };
+    appendAudit('mfa_totp_enabled', 'profile', currentUser?.id || '', {}, currentUser?.email || '');
+    return { success: true };
+  };
+
+  const unenrollMfaFactor = async (factorId) => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return { success: false, error: 'ไม่พบการเชื่อมต่อคลาวด์' };
+    const { error } = await supabase.auth.mfa.unenroll({ factorId });
+    if (error) return { success: false, error: error.message };
+    appendAudit('mfa_totp_disabled', 'profile', currentUser?.id || '', {}, currentUser?.email || '');
+    return { success: true };
   };
 
   const changePassword = async ({ currentPassword, newPassword }) => {
@@ -908,6 +999,11 @@ export function AuthProvider({ children }) {
         signIn,
         signInWithGoogle,
         signOut,
+        signOutAllDevices,
+        getMfaStatus,
+        enrollMfaTotp,
+        verifyMfaTotp,
+        unenrollMfaFactor,
         changePassword,
         requestPasswordReset,
         enterDemoMode,

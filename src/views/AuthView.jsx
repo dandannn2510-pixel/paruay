@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Mail, Lock, User, AlertCircle, CheckCircle2, Store, ShieldCheck, KeyRound } from 'lucide-react';
+import { ArrowLeft, Mail, Lock, User, AlertCircle, CheckCircle2, Store, ShieldCheck, KeyRound, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ALLOW_QA_ACCOUNTS } from '../utils/env';
+import {
+  CURRENT_TERMS_VERSION,
+  CURRENT_PRIVACY_VERSION,
+  TERMS_EFFECTIVE_DATE_TH,
+  BETA_TERMS_SECTIONS,
+  BETA_PRIVACY_SECTIONS,
+} from '../utils/legal';
 
 export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
   const { signIn, signUp, signInWithGoogle, requestPasswordReset, seedQaAccounts } = useAuth();
@@ -9,6 +16,8 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [legalDialog, setLegalDialog] = useState(null); // 'terms' | 'privacy' | null
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
@@ -51,7 +60,18 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
     setLoading(true);
     try {
       if (mode === 'signup') {
-        const res = await signUp({ email, password, fullName });
+        if (!termsAccepted) {
+          setError('กรุณาติ๊กยอมรับข้อตกลงการทดลองใช้งานและนโยบายความเป็นส่วนตัวก่อนสมัคร');
+          return;
+        }
+        const res = await signUp({
+          email,
+          password,
+          fullName,
+          termsAccepted: true,
+          termsVersion: CURRENT_TERMS_VERSION,
+          privacyVersion: CURRENT_PRIVACY_VERSION,
+        });
         if (!res.success) setError(res.error);
         else if (res.verificationRequired) {
           setMode('login');
@@ -195,6 +215,29 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
             </div>
           )}
 
+          {mode === 'signup' && (
+            <label className="flex items-start gap-2 text-xs text-muted mb-2 cursor-pointer" style={{ lineHeight: 1.5 }}>
+              <input
+                type="checkbox"
+                checked={termsAccepted}
+                onChange={(e) => setTermsAccepted(e.target.checked)}
+                required
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                ยอมรับ{' '}
+                <button type="button" className="text-link-btn" onClick={() => setLegalDialog('terms')}>
+                  ข้อตกลงการทดลองใช้งาน
+                </button>{' '}
+                และ{' '}
+                <button type="button" className="text-link-btn" onClick={() => setLegalDialog('privacy')}>
+                  นโยบายความเป็นส่วนตัว
+                </button>{' '}
+                (รุ่น {CURRENT_TERMS_VERSION})
+              </span>
+            </label>
+          )}
+
           <button type="submit" className="btn btn-primary btn-large w-full" disabled={loading}>
             {loading
               ? 'กำลังดำเนินการ...'
@@ -293,6 +336,37 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
           )}
         </div>
       </div>
+
+      {legalDialog && (
+        <div className="modal-overlay" onClick={() => setLegalDialog(null)}>
+          <div className="modal-content legal-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 540 }}>
+            <div className="modal-header">
+              <h3 className="modal-title">
+                {legalDialog === 'terms' ? 'ข้อตกลงการทดลองใช้งาน (Public Beta)' : 'นโยบายความเป็นส่วนตัว'}
+              </h3>
+              <button type="button" className="icon-btn" onClick={() => setLegalDialog(null)} aria-label="ปิด">
+                <X size={20} />
+              </button>
+            </div>
+            <div className="legal-modal-body" style={{ padding: '1rem 1.25rem', maxHeight: '65vh', overflowY: 'auto' }}>
+              <p className="text-xs text-muted mb-3">
+                เวอร์ชัน {legalDialog === 'terms' ? CURRENT_TERMS_VERSION : CURRENT_PRIVACY_VERSION} · มีผลตั้งแต่ {TERMS_EFFECTIVE_DATE_TH}
+              </p>
+              {(legalDialog === 'terms' ? BETA_TERMS_SECTIONS : BETA_PRIVACY_SECTIONS).map((sec) => (
+                <div key={sec.title} className="mb-3">
+                  <h4 className="font-bold text-sm mb-1">{sec.title}</h4>
+                  <p className="text-sm text-muted" style={{ lineHeight: 1.55 }}>{sec.body}</p>
+                </div>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-primary" onClick={() => setLegalDialog(null)}>
+                ปิดหน้าต่าง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -2393,3 +2393,87 @@ input.big-number-input:not(.big-input-wrapper input) {
     border-color: #CBD5E1;
   }
 }
+
+
+/* ============================================================================
+   13. MOBILE ANTI-ZOOM & STABLE TAP BEHAVIOR (iOS Safari / Android Chrome)
+   Fixes viewport auto-zooming in/out when tapping buttons, inputs, or modals.
+   ============================================================================ */
+html,
+body {
+  overflow-x: clip;
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+button,
+a,
+input,
+select,
+textarea,
+summary,
+label,
+[role="button"],
+.product-pos-card,
+.qty-btn,
+.quick-chip,
+.quick-price-chip,
+.cat-pill,
+.inv-icon-action,
+.mode-btn,
+.shop-shelf button,
+.shop-tender button,
+.shop-line button {
+  touch-action: manipulation;
+}
+
+/* iOS Safari auto-zooms the entire screen whenever a focused input/select/textarea
+   has computed font-size < 16px, then jumps back out on blur/button tap! */
+@media (pointer: coarse), (max-width: 1024px) {
+  input:not([type="checkbox"]):not([type="radio"]):not(.big-number-input):not(.highlight-cash),
+  select,
+  textarea,
+  .form-control,
+  .form-control-sm,
+  .pos-search-input,
+  .select-dropdown {
+    font-size: 16px !important;
+  }
+}
+
+/* Eliminate jarring zoom-in / shrink-bounce transforms on taps & modal opens */
+.product-pos-card:active,
+.product-pos-card:hover .product-card-photo,
+.tool-circle-btn:active,
+.tool-circle-btn.active {
+  transform: none !important;
+}
+
+.product-pos-card:active {
+  background: #F8FAFC;
+  border-color: var(--brand-red);
+}
+
+.animate-scale-up {
+  animation: paruayFadeOnly 0.14s ease-out !important;
+}
+
+@keyframes paruayFadeOnly {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

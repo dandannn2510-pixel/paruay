@@ -64,16 +64,27 @@ export async function ensureCloudProfile(user) {
     },
     { onConflict: 'id' }
   );
-  // Read authoritative server-side admin flag (never trust client-supplied flags!)
+  // Read authoritative server-side admin verification via RPC (requires confirmed email!)
+  // Deny by default if RPC is unavailable or returns anything other than true.
+  let isPlatformAdmin = false;
+  try {
+    const { data: adminFlag, error: adminErr } = await supabase.rpc('is_platform_admin');
+    if (!adminErr && adminFlag === true) {
+      isPlatformAdmin = true;
+    }
+  } catch {
+    isPlatformAdmin = false;
+  }
+
   const { data: prof } = await supabase
     .from('profiles')
-    .select('is_platform_admin, full_name')
+    .select('full_name')
     .eq('id', user.id)
     .maybeSingle();
 
   return {
     ok: true,
-    isPlatformAdmin: Boolean(prof?.is_platform_admin),
+    isPlatformAdmin,
     fullName: prof?.full_name || '',
   };
 }

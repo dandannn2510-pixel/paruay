@@ -595,6 +595,36 @@ export default function App() {
         </aside>
 
         <main className="app-main-content">
+          {!isDemoMode && (pendingSyncCount > 0 || lastSyncError) && safeView !== 'mobileScanner' && (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.5rem',
+                padding: '0.6rem 1rem',
+                background: lastSyncError ? '#FEF2F2' : '#FFFBEB',
+                borderBottom: `1px solid ${lastSyncError ? '#FECACA' : '#FDE68A'}`,
+                color: lastSyncError ? '#991B1B' : '#92400E',
+                fontSize: '0.84rem',
+              }}
+            >
+              <span>
+                {pendingSyncCount > 0
+                  ? `มีรายการขาย/การแก้ไขรอส่งขึ้นคลาวด์ ${pendingSyncCount} รายการ — อย่าล้างข้อมูลเบราว์เซอร์จนกว่าจะส่งครบ`
+                  : `บันทึกหรือซิงก์ขึ้นคลาวด์ไม่สำเร็จ: ${lastSyncError}`}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => triggerSyncNow()}
+              >
+                ซิงก์ตอนนี้
+              </button>
+            </div>
+          )}
           {safeView === 'dashboard' && (
             <GettingStartedBanner
               onNavigate={handleNavClick}

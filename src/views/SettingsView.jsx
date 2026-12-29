@@ -22,10 +22,20 @@ import { useStore } from '../context/StoreContext';
 import { useAuth } from '../context/AuthContext';
 import { ROLES, ROLE_LABELS_TH } from '../utils/rbac';
 import { PAYMENT_GATEWAY_STATUS } from '../utils/plans';
+import { CURRENT_TERMS_VERSION } from '../utils/legal';
+import {
+  buildProductsCsv,
+  buildSalesCsv,
+  buildStoreExcelXml,
+  triggerTextDownload,
+} from '../utils/exportUtils';
 import { playClickSound, playCashRegisterChime } from '../utils/sound';
 
 export function SettingsView({ onOpenFeedback }) {
   const {
+    products,
+    salesHistory,
+    expenses,
     settings,
     setSettings,
     isCloudConnected,
@@ -46,6 +56,11 @@ export function SettingsView({ onOpenFeedback }) {
     addStoreBranch,
     addStoreStaff,
     changePassword,
+    signOutAllDevices,
+    getMfaStatus,
+    enrollMfaTotp,
+    verifyMfaTotp,
+    unenrollMfaFactor,
     deleteCurrentAccount,
   } = useAuth();
 
@@ -78,6 +93,17 @@ export function SettingsView({ onOpenFeedback }) {
   const [staffRole, setStaffRole] = useState(ROLES.CASHIER);
   const [staffPass, setStaffPass] = useState('');
   const [branchName, setBranchName] = useState('');
+
+  // 2FA (TOTP) state for Cloud accounts (recommended for Platform Admin & Owners)
+  const [mfaState, setMfaState] = useState({ supported: false, enabled: false, factors: [] });
+  const [mfaEnroll, setMfaEnroll] = useState(null); // { factorId, qrCode, secret }
+  const [mfaCode, setMfaCode] = useState('');
+
+  useEffect(() => {
+    if (authMode === 'cloud_supabase') {
+      getMfaStatus().then(setMfaState);
+    }
+  }, [authMode, getMfaStatus]);
 
   // Password change
   const [curPass, setCurPass] = useState('');
@@ -382,12 +408,62 @@ export function SettingsView({ onOpenFeedback }) {
         <div className="pos-card-box">
           <h3 className="card-box-title">
             <Database size={18} className="text-primary" />
-            <span>สำรองและกู้คืนข้อมูลร้าน</span>
+            <span>สำรอง ส่งออก และกู้คืนข้อมูลร้าน</span>
           </h3>
           <p className="text-xs text-muted mb-3">
-            เก็บข้อมูลที่โหลดไว้ในเครื่องนี้เป็นไฟล์ JSON รวมสินค้า ประวัติบิล สต็อก ค่าใช้จ่าย และลูกค้า ไฟล์อาจไม่มีรายการเก่าทั้งหมดจากคลาวด์
+            เก็บข้อมูลที่โหลดไว้ในเครื่องนี้เป็นไฟล์ JSON, CSV หรือ Excel (.xls 3 ชีต) ไฟล์อาจไม่มีรายการเก่าทั้งหมดจากคลาวด์
           </p>
           <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary w-full"
+              onClick={() => {
+                const dateTag = new Date().toISOString().slice(0, 10);
+                triggerTextDownload(
+                  `paruay_store_${activeStore?.slug || 'shop'}_${dateTag}.xls`,
+                  buildStoreExcelXml({ products, salesHistory, expenses }),
+                  'application/vnd.ms-excel;charset=utf-8'
+                );
+                notify('ส่งออกไฟล์ Excel (.xls) แล้ว');
+              }}
+            >
+              <Download size={16} />
+              <span>ส่งออก Excel ทั้งร้าน (.xls — 3 ชีต)</span>
+            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn btn-secondary flex-1 btn-sm"
+                onClick={() => {
+                  const dateTag = new Date().toISOString().slice(0, 10);
+                  triggerTextDownload(
+                    `paruay_products_${dateTag}.csv`,
+                    buildProductsCsv(products),
+                    'text/csv;charset=utf-8'
+                  );
+                  notify('ส่งออก CSV สินค้าแล้ว');
+                }}
+              >
+                <Download size={14} />
+                <span>CSV สินค้า</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary flex-1 btn-sm"
+                onClick={() => {
+                  const dateTag = new Date().toISOString().slice(0, 10);
+                  triggerTextDownload(
+                    `paruay_sales_${dateTag}.csv`,
+                    buildSalesCsv(salesHistory),
+                    'text/csv;charset=utf-8'
+                  );
+                  notify('ส่งออก CSV ยอดขายแล้ว');
+                }}
+              >
+                <Download size={14} />
+                <span>CSV ยอดขาย</span>
+              </button>
+            </div>
             <button type="button" className="btn btn-secondary w-full" onClick={handleExportBackup}>
               <Download size={16} />
               <span>ส่งออกไฟล์สำรองข้อมูล (JSON)</span>
@@ -481,6 +557,9 @@ export function SettingsView({ onOpenFeedback }) {
           {/* Account Security & Delete Account */}
           <div className="pos-card-box">
             <h3 className="card-box-title">บัญชีผู้ใช้ ({currentUser?.email})</h3>
+            <p className="text-xs text-muted mb-2">
+              ข้อตกลงรุ่นที่ยอมรับ: <strong>{currentUser?.termsVersion || CURRENT_TERMS_VERSION}</strong>
+            </p>
             <form onSubmit={handlePasswordChange} className="mb-3">
               <div className="form-row">
                 <input type="password" className="form-control form-control-sm flex-1" placeholder="รหัสผ่านเดิม" value={curPass} onChange={(e) => setCurPass(e.target.value)} required />
@@ -488,6 +567,97 @@ export function SettingsView({ onOpenFeedback }) {
               </div>
               <button type="submit" className="btn btn-secondary btn-sm w-full mt-2">เปลี่ยนรหัสผ่าน</button>
             </form>
+
+            {authMode === 'cloud_supabase' && (
+              <div className="mb-3 pt-2 border-t">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <strong className="text-xs">ยืนยันตัวตน 2 ชั้น (2FA / Authenticator)</strong>
+                  <span className={`status-pill ${mfaState.enabled ? 'status-normal' : 'status-low'}`}>
+                    {mfaState.enabled ? 'เปิดใช้แล้ว' : 'ยังไม่เปิด'}
+                  </span>
+                </div>
+                {!mfaState.enabled && !mfaEnroll && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm w-full"
+                    onClick={async () => {
+                      const res = await enrollMfaTotp();
+                      if (res.success) setMfaEnroll(res);
+                      else setErrorMsg(res.error || 'เปิด 2FA ไม่สำเร็จ');
+                    }}
+                  >
+                    เปิดใช้ 2FA ด้วยแอป Authenticator
+                  </button>
+                )}
+                {mfaEnroll && (
+                  <div className="mt-2 p-2 border rounded bg-white text-center">
+                    <p className="text-xs mb-2">สแกน QR ด้วย Google Authenticator / Apple Passwords แล้วกรอกเลข 6 หลัก</p>
+                    {mfaEnroll.qrCode && (
+                      <img src={mfaEnroll.qrCode} alt="2FA QR Code" style={{ width: 150, height: 150, margin: '0 auto 8px' }} />
+                    )}
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        className="form-control form-control-sm text-center font-mono"
+                        placeholder="000000"
+                        value={mfaCode}
+                        onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={async () => {
+                          const res = await verifyMfaTotp(mfaEnroll.factorId, mfaCode);
+                          if (res.success) {
+                            setMfaEnroll(null);
+                            setMfaCode('');
+                            setMfaState(await getMfaStatus());
+                            notify('เปิดใช้ยืนยันตัวตน 2 ชั้น (2FA) แล้ว');
+                          } else {
+                            setErrorMsg(res.error || 'ยืนยันไม่สำเร็จ');
+                          }
+                        }}
+                      >
+                        ยืนยัน
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {mfaState.enabled && (
+                  <button
+                    type="button"
+                    className="btn btn-outline-danger btn-xs w-full mt-1"
+                    onClick={async () => {
+                      if (!window.confirm('ยืนยันปิดการยืนยันตัวตน 2 ชั้น (2FA)?')) return;
+                      const firstVerified = (mfaState.factors || []).find((f) => f.status === 'verified');
+                      if (firstVerified) {
+                        const res = await unenrollMfaFactor(firstVerified.id);
+                        if (res.success) {
+                          setMfaState(await getMfaStatus());
+                          notify('ปิด 2FA แล้ว');
+                        } else setErrorMsg(res.error || 'ปิดไม่สำเร็จ');
+                      }
+                    }}
+                  >
+                    ปิด 2FA
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm w-full mt-2"
+                  onClick={async () => {
+                    if (!window.confirm('ต้องการออกจากระบบทุกอุปกรณ์ที่เข้าสู่ระบบค้างอยู่?')) return;
+                    await signOutAllDevices();
+                  }}
+                >
+                  ออกจากระบบทุกอุปกรณ์
+                </button>
+              </div>
+            )}
+
             {authMode === 'cloud_supabase' ? (
               <p className="text-sm">หากต้องการลบบัญชีคลาวด์ กรุณา<button type="button" className="text-link-btn" onClick={onOpenFeedback}>ติดต่อทีมดูแล</button> เพื่อยืนยันตัวตนก่อนลบ อย่าส่งรหัสผ่าน</p>
             ) : <button

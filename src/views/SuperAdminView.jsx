@@ -160,10 +160,17 @@ function TicketEditor({ ticket, userId, onSaved, onEdit, onDiscard, conflict }) 
     event.preventDefault();
     if (saving || conflict) return;
     const form = new FormData(event.currentTarget);
+    const nextStatus = form.get('status');
+    // Require explicit re-confirmation before closing/resolving a high-severity blocker ticket
+    if (ticket.severity === 'high' && ['resolved', 'closed'].includes(nextStatus) && ticket.status !== nextStatus) {
+      if (!window.confirm('เรื่องนี้เป็นระดับ "ทำงานต่อไม่ได้" ยืนยันเปลี่ยนสถานะเป็น ' + (TICKET_STATUS_LABELS[nextStatus] || nextStatus) + '?')) {
+        return;
+      }
+    }
     setSaving(true);
     setError('');
     try {
-      await updateAdminTicket(userId, ticket, form.get('status'), form.get('note'));
+      await updateAdminTicket(userId, ticket, nextStatus, form.get('note'));
       onSaved(ticket.id);
       setSaving(false);
     } catch (err) {
@@ -325,11 +332,29 @@ function Directory({ stats }) {
 }
 
 function Health({ stats, userId, refresh, openInbox }) {
+  const { getMfaStatus, signOutAllDevices } = useAuth();
   const { data, error } = useAdminQuery(checkSystemServicesHealth, userId, refresh);
+  const [mfa, setMfa] = useState(null);
+  React.useEffect(() => { getMfaStatus?.().then(setMfa); }, [getMfaStatus]);
   const { proxy, usage } = data || {};
   const configured = proxy?.configured;
   return (
     <div className="ba-stack">
+      <section className="ba-panel">
+        <h3>ความปลอดภัยบัญชีผู้ดูแล</h3>
+        <div className="ba-pair">
+          ยืนยันตัวตน 2 ชั้น (2FA / TOTP)
+          <strong className={mfa?.enabled ? 'text-success' : 'text-danger'}>
+            {mfa === null ? 'กำลังตรวจ…' : mfa.enabled ? 'เปิดใช้แล้ว' : 'ยังไม่เปิด — แนะนำเปิดในหน้าตั้งค่าร้าน'}
+          </strong>
+        </div>
+        <div className="ba-pair">
+          เพิกถอน Session ทุกอุปกรณ์
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+            if (window.confirm('ยืนยันออกจากระบบบัญชีผู้ดูแลจากทุกอุปกรณ์?')) signOutAllDevices?.();
+          }}>ออกจากระบบทุกเครื่อง</button>
+        </div>
+      </section>
       <section className="ba-panel">
         <h3>บริการกลาง</h3>
         <div className="ba-pair">ฐานข้อมูล Supabase <strong>โหลดภาพรวมสำเร็จ</strong></div>

@@ -40,6 +40,15 @@ import {
 } from '../src/utils/barcode.js';
 import { hashSecret, verifySecret } from '../src/utils/crypto.js';
 import { ALLOW_QA_ACCOUNTS, APP_ENV } from '../src/utils/env.js';
+import {
+  sanitizeSpreadsheetCell,
+  buildProductsCsv,
+  buildSalesCsv,
+  buildStoreExcelXml,
+} from '../src/utils/exportUtils.js';
+import { CURRENT_TERMS_VERSION, CURRENT_PRIVACY_VERSION } from '../src/utils/legal.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { OPEN_FOOD_FACTS_THAILAND, OFF_THAILAND_META } from '../src/data/openFoodFactsThailand.js';
 import {
   buildCartItem,
@@ -481,6 +490,50 @@ test('TC-23: Open Food Facts Thailand dataset has 100% valid global GTINs & hone
 test('TC-24: Production env gating disables QA accounts by default outside Vite DEV', () => {
   assert.equal(ALLOW_QA_ACCOUNTS, false);
   assert.equal(APP_ENV, 'production');
+});
+
+test('TC-25: Excel/CSV exports neutralize formula injection and legal versions are defined', () => {
+  assert.equal(sanitizeSpreadsheetCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+  assert.equal(sanitizeSpreadsheetCell('+1234'), "'+1234");
+  assert.equal(sanitizeSpreadsheetCell('@cmd'), "'@cmd");
+  assert.equal(sanitizeSpreadsheetCell('-10'), "'-10");
+  assert.equal(sanitizeSpreadsheetCell('น้ำดื่ม'), 'น้ำดื่ม');
+
+  const csv = buildProductsCsv([{ id: '1', barcode: '8850001', name: '=HYPERLINK("http://evil")', sellPrice: 10, costPrice: 5, stock: 3 }]);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes('"\'=HYPERLINK'));
+
+  const salesCsv = buildSalesCsv([{ billNumber: 'INV-1', cashierName: '+evil', totalSatang: 1000, cogsSatang: 400, paymentMethod: 'cash' }]);
+  assert.ok(salesCsv.includes('"\'+evil"'));
+
+  const xls = buildStoreExcelXml({
+    products: [{ barcode: '8850001', name: 'ทดสอบ <สินค้า>', unit: 'ชิ้น', costPrice: 5, sellPrice: 10, stock: 4 }],
+    salesHistory: [{ billNumber: 'INV-1', cashierName: 'เจ้าของ', totalSatang: 1000, cogsSatang: 500, paymentMethod: 'cash' }],
+    expenses: [{ expenseDate: '2026-12-29', category: 'utilities', description: '@bad', amount: 50 }],
+  });
+  assert.ok(xls.includes('<Worksheet ss:Name="สินค้า">'));
+  assert.ok(xls.includes('<Worksheet ss:Name="รายการขาย">'));
+  assert.ok(xls.includes('<Worksheet ss:Name="ค่าใช้จ่าย">'));
+  assert.ok(xls.includes('&apos;@bad'));
+  assert.ok(xls.includes('&lt;สินค้า&gt;'));
+
+  assert.match(CURRENT_TERMS_VERSION, /^beta-/);
+  assert.match(CURRENT_PRIVACY_VERSION, /^beta-/);
+});
+
+test('TC-26: No hardcoded secret API keys or service_role tokens exist in src/ or api/', () => {
+  const walk = (dir) =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+      const full = path.join(dir, ent.name);
+      return ent.isDirectory() ? walk(full) : [full];
+    });
+  const files = [...walk('src'), ...walk('api')].filter((f) => /\.(js|jsx|mjs|ts|tsx)$/.test(f));
+  for (const file of files) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.equal(/AIzaSy[0-9A-Za-z_-]{20,}/.test(content), false, `Found Gemini key pattern in ${file}`);
+    assert.equal(/sb_secret_[0-9A-Za-z_-]{10,}/.test(content), false, `Found Supabase secret key in ${file}`);
+    assert.equal(/service_role/i.test(content), false, `Found service_role reference in ${file}`);
+  }
 });
 
 test('Split payment only credits cash retained after change to the drawer', () => {
