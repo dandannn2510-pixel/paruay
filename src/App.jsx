@@ -230,7 +230,7 @@ export default function App() {
         <FreeToolsView
           initialTool={publicToolId}
           onBack={() => setPublicPage('landing')}
-          onStartSignup={() => setPublicPage('signup')}
+          onStartSignup={() => visit('signup', '/signup')}
         />
         {reportButton}
       </Suspense>
@@ -254,16 +254,17 @@ export default function App() {
       <Suspense fallback={<ViewFallback />}>
         <HelpCenterView
           onBack={() => window.history.state?.fromApp ? window.history.back() : returnHome()}
-          onStartSignup={!isAuthenticated ? () => visit('signup', '/signup') : null}
+          onStartSignup={!isAuthenticated || isDemoMode ? () => visit('signup', '/signup') : null}
           onOpenFeedback={openFeedback}
         />
       </Suspense>
     );
   }
 
-  // 2. Unauthenticated User -> Landing Page or Auth View
-  if (!isAuthenticated) {
-    if (publicPage === 'login' || publicPage === 'signup') {
+  // A saved demo session must not intercept a direct sign-up or sign-in link.
+  const authLink = publicPage === 'login' || publicPage === 'signup';
+  if (!isAuthenticated || (isDemoMode && authLink)) {
+    if (authLink) {
       return (
         <>
         <AuthView
@@ -282,8 +283,8 @@ export default function App() {
     return (
       <>
         <LandingView
-          onStartSignup={() => setPublicPage('signup')}
-          onStartLogin={() => setPublicPage('login')}
+          onStartSignup={() => visit('signup', '/signup')}
+          onStartLogin={() => visit('login', '/login')}
           onEnterDemo={() => {
             returnHome();
             enterDemoMode(ROLES.STORE_OWNER);

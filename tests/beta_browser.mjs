@@ -122,6 +122,15 @@ await testBrowser(async (context,baseURL) => {
   await p.getByLabel('ลองใช้ในมุมมองพนักงาน').selectOption('cashier');
   assert.equal(await p.getByTitle('รายงานและปิดกะ',{exact:true}).count(),0);
   assert.equal(await p.getByTitle('ศูนย์แอดมิน',{exact:true}).count(),0);
+  if (!manual) {
+    await p.goto('/signup');
+    await p.locator('#auth-name').waitFor();
+    await p.goto('/login');
+    await p.locator('#auth-email').waitFor();
+    assert.equal(await p.locator('#auth-name').count(),0);
+    await p.goto('/');
+    await p.locator('.select-product').first().waitFor();
+  }
   await click('สร้างร้านฟรี');
   await p.locator('#auth-name').waitFor();
   await snap('16-signup','.auth-card',true);
