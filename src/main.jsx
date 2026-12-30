@@ -1,3 +1,4 @@
+import { LegalPage } from './views/LegalPage';
 import React, { StrictMode, Component } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource/ibm-plex-sans-thai/400.css';
@@ -98,11 +99,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary>
-      <AuthProvider>
+      {['/privacy','/terms'].includes(location.pathname) ? <LegalPage/> : <AuthProvider>
         <StoreProvider>
           <App />
         </StoreProvider>
-      </AuthProvider>
+      </AuthProvider>}
     </ErrorBoundary>
   </StrictMode>
 );
@@ -111,6 +112,7 @@ createRoot(document.getElementById('root')).render(
 async function recordVisit(){
   if(location.hostname!=='www.paruay.top'||navigator.doNotTrack==='1'||navigator.globalPrivacyControl||navigator.webdriver)return;
   try {
+    if(localStorage.getItem('visit-opt-v1')!=='yes')return;
     const day=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
     const key='paruay-visit-day';
     let visit=JSON.parse(localStorage.getItem(key)||'null');

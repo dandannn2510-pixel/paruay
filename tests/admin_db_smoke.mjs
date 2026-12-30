@@ -7,56 +7,8 @@
  * API roles, skipping pgcrypto installation (gen_random_uuid is built in).
  * Does not verify the deployed project's PostgREST, JWTs or API gateway.
  */
-import { createRequire } from 'node:module';
-import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
-
-const { PGlite } = createRequire(import.meta.url)('@electric-sql/pglite');
-const db = new PGlite();
-const owner = 'abc00000-0000-4000-a000-000000000000';
-const other = 'abc11111-0000-4000-a000-000000000000';
-const ticket = 'abc22222-0000-4000-a000-000000000000';
-const exec = sql => db.exec(sql);
-const query = async sql => (await db.query(sql)).rows;
-const deny = (sql, code = '42501') => assert.rejects(exec(sql), e => e.code === code);
-const asUser = id => exec(`
-  RESET ROLE;
-  SET ROLE ${id ? 'authenticated' : 'anon'};
-  SELECT set_config('request.jwt.claim.sub', '${id || ''}', false);
-`);
-
-async function bootstrap() {
-  await exec(`
-    CREATE ROLE service_role;
-    CREATE ROLE anon;
-    CREATE ROLE authenticated;
-    CREATE SCHEMA auth;
-    CREATE FUNCTION auth.uid() RETURNS UUID LANGUAGE SQL STABLE AS $$
-      SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
-    $$;
-    CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT, email_confirmed_at TIMESTAMPTZ);
-    GRANT USAGE ON SCHEMA auth TO anon, authenticated;
-    INSERT INTO auth.users VALUES ('${owner}', 'owner@example.org', now()), ('${other}', 'visitor@example.org', now());
-  `);
-  const names = readdirSync('migrations').filter(name => /^00[1-7]_.*\.sql$/.test(name) && !name.includes('rollback')).sort();
-  assert.equal(names.length, 7);
-  const transaction = process.argv.includes('--upgrade');
-  for (const name of transaction ? names.slice(0,4) : names) {
-    const source = readFileSync('migrations/' + name, 'utf8');
-    await exec(source.replace('CREATE EXTENSION IF NOT EXISTS "pgcrypto";', ''));
-  }
-  if (transaction) {
-    const sql = readFileSync('node_modules/paruay-beta-upgrade.txt','utf8');
-    await exec(sql);
-    console.log('Checked backup and combined upgrade');
-  }
-  await exec(readFileSync('migrations/005_beta_admin.sql', 'utf8'));
-  const live=readFileSync('migrations/008_admin_live.sql','utf8');
-  await exec(live);
-  await exec(live);
-  console.log('Migrations 001–008 and reapplying 005 passed');
-}
-
+import { db, bootstrap, owner, other, ticket, exec, query, deny, asUser } from './fixture-db.mjs';
 const upsert = `
   INSERT INTO public.profiles (id, email, full_name, updated_at)
   VALUES ('${owner}', 'owner@example.org', 'ผู้ดูแล', now())
@@ -128,6 +80,15 @@ async function checkAdmin() {
   await exec(`RESET ROLE; UPDATE public.profiles SET is_platform_admin = true WHERE id = '${owner}'`);
   await asUser(owner);
   await exec(upsert);
+  await exec("SELECT set_config('request.jwt.claims','{\"aal\":\"aal1\"}',false)");
+  await deny(overview); await deny(inbox); await deny(save('2025-01-01'));
+  await deny('SELECT beta_ai_usage_today()');
+  assert.equal((await query('SELECT * FROM admin_live_signal')).length,0);
+  await exec("SELECT set_config('request.jwt.claims','{\"aal\":\"aal2\"}',false)");
+  await deny(overview);
+  await exec("RESET ROLE; INSERT INTO auth.mfa_factors VALUES ('"+owner+"','verified')");
+  await asUser(owner);
+  console.log('Admin AAL1 denied, removed factor denied');
   const stats = (await query(overview))[0].result;
   assert.equal(stats.urgent, 1);
   assert.equal(stats.received7d, 1);

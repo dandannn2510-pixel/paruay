@@ -164,8 +164,10 @@ export function SettingsView({ onOpenFeedback }) {
     notify('บันทึกแล้ว');
   };
 
-  const handleExportBackup = () => {
-    const data = exportStoreBackup();
+  const handleExportBackup = async () => {
+    let data;
+    try { data = await exportStoreBackup(); }
+    catch (e) { setErrorMsg(e.message || 'สำรองข้อมูลไม่สำเร็จ'); return; }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -180,10 +182,11 @@ export function SettingsView({ onOpenFeedback }) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
         const parsed = JSON.parse(String(ev.target?.result || '{}'));
-        const res = restoreStoreBackup(parsed);
+        if (!window.confirm('กู้ข้อมูลร้านนี้จากไฟล์และแทนที่ข้อมูลเฉพาะเครื่อง เช่น กะและสมาชิกหรือไม่?')) return;
+        const res = await restoreStoreBackup(parsed);
         if (res.success) {
           notify(`กู้คืนข้อมูลสำเร็จ (สินค้า ${res.restoredProducts} รายการ, บิล ${res.restoredSales} บิล)`);
         } else {
@@ -464,6 +467,7 @@ export function SettingsView({ onOpenFeedback }) {
                 <span>CSV ยอดขาย</span>
               </button>
             </div>
+            <p className="text-sm">ไฟล์ JSON อาจมีข้อมูลลูกค้าและยอดขาย ไม่ได้เข้ารหัสในตัว เก็บในพื้นที่ส่วนตัวที่เข้ารหัส ตรวจจำนวนบิลและยอดทุกครั้ง ห้ามส่งไฟล์ผ่านช่องแจ้งปัญหา</p>
             <button type="button" className="btn btn-secondary w-full" onClick={handleExportBackup}>
               <Download size={16} />
               <span>ส่งออกไฟล์สำรองข้อมูล (JSON)</span>
@@ -659,7 +663,7 @@ export function SettingsView({ onOpenFeedback }) {
             )}
 
             {authMode === 'cloud_supabase' ? (
-              <p className="text-sm">หากต้องการลบบัญชีคลาวด์ กรุณา<button type="button" className="text-link-btn" onClick={onOpenFeedback}>ติดต่อทีมดูแล</button> เพื่อยืนยันตัวตนก่อนลบ อย่าส่งรหัสผ่าน</p>
+              <p><a href="/feedback?rights=1">ขอลบบัญชีหรือใช้สิทธิข้อมูลส่วนบุคคล</a> · <a href="/privacy">ตั้งค่าความเป็นส่วนตัว</a></p>
             ) : <button
               type="button"
               className="btn btn-outline-danger btn-sm w-full"

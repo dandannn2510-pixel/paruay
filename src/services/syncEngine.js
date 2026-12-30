@@ -107,7 +107,9 @@ export async function flushSyncQueue(storeId, options = {}) {
       if (provider === 'supabase' && supabase) {
         if (op.type === 'sale') {
           const sale = op.payload;
-          const rpcItems = mapSaleItemsForAtomicRpc(sale.items || []);
+          const rpcItems = mapSaleItemsForAtomicRpc(sale.items || []).map(item=>({
+            ...item,allow_negative_stock:sale.allowNegativeStock===true,
+          }));
           const { error: rpcError } = await supabase.rpc('record_sale_beta', {
             p_store_id: storeId,
             p_idempotency_key: op.idempotencyKey,

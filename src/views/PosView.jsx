@@ -275,8 +275,8 @@ export function PosView() {
     return matchesCategory && matchesQuick && matchesSearch;
   });
 
-  const handleCompleteSale = (paymentData) => {
-    const saleResult = checkoutSale(paymentData);
+  const handleCompleteSale = async (paymentData) => {
+    const saleResult = await checkoutSale(paymentData);
     if (saleResult) {
       playCashRegisterChime();
       setCheckoutSuccessToast({
@@ -341,7 +341,7 @@ export function PosView() {
           <CheckCircle2 size={22} />
           <div className="toast-content flex-1">
             <h4 className="font-bold">
-              {checkoutSuccessToast.paymentMethod === 'credit' ? 'ลงบัญชีเชื่อแล้ว' : 'บันทึกการขายแล้ว'}
+              {checkoutSuccessToast.paymentMethod === 'credit' ? 'ลงบัญชีเชื่อแล้ว' : 'บันทึกบิลในเครื่องแล้ว'}
             </h4>
             <p className="text-xs tabular-nums">
               ยอด {formatSatang(checkoutSuccessToast.totalSatang)} บาท

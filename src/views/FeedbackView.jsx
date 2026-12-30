@@ -26,7 +26,9 @@ export function FeedbackView(props) {
 }
 
 function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }) {
-  const [ticketType, setTicketType] = useState('bug');
+  const rights=new URLSearchParams(location.search).get('rights')==='1';
+  const [request,setRequest]=useState('ลบบัญชีและข้อมูลส่วนบุคคล');
+  const [ticketType, setTicketType] = useState(rights?'comment':'bug');
   const [severity, setSeverity] = useState('normal');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
@@ -54,7 +56,7 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
         ? await retryFeedbackTicket(scope, retryId)
         : await submitFeedbackTicket({
             scope, ticketType, severity,
-            subject: subject.trim() || Array.from(message.trim().split(/\r?\n/)[0]).slice(0,55).join(''),
+            subject: rights?'[สิทธิข้อมูล] '+request:subject.trim() || Array.from(message.trim().split(/\r?\n/)[0]).slice(0,55).join(''),
             message, reporterName,
             contactInfo, currentView: currentViewName, includeDeviceInfo,
           });
@@ -108,12 +110,17 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
           {standalone && <img src="/logo.png" alt="พารวย" width="34" height="34" />}
           <span className="beta-tag">{BETA_BADGE_LABEL}</span>
         </div>
-        <h1 id="fb-title">แจ้งปัญหา</h1>
-        <p className="fb-intro">เล่าสั้น ๆ ว่าติดตรงไหน หรืออยากให้ปรับอะไร ส่งได้โดยไม่ต้องบอกชื่อ</p>
+        <h1 id="fb-title">{rights?'ขอใช้สิทธิข้อมูลส่วนบุคคล':'แจ้งปัญหา'}</h1>
+        <a href="/privacy" target="_blank" rel="noopener">นโยบายความเป็นส่วนตัว</a>
+        {rights?<p>ทีมพารวยจะตรวจสอบผู้เป็นเจ้าของผ่านช่องทางที่ลงทะเบียนก่อนดำเนินการ การส่งคำขอยังไม่ลบข้อมูล โปรดเก็บเลขรับเรื่องและสำรองข้อมูลก่อนปิดบัญชี ห้ามส่งบัตรประชาชนหรือรหัสยืนยัน</p>:<p><a href="/feedback?rights=1">ขอลบบัญชีหรือใช้สิทธิข้อมูล</a></p>}
+        {!rights && <p className="fb-intro">เล่าสั้น ๆ ว่าติดตรงไหน หรืออยากให้ปรับอะไร ส่งได้โดยไม่ต้องบอกชื่อ</p>}
         <div className="feedback-page-grid">
           <form className="pos-card-box" onSubmit={event => { event.preventDefault(); send(); }}>
             <fieldset className="feedback-form" disabled={Boolean(busy)}>
-              <div role="group" aria-labelledby="fb-type">
+              {rights?<><label>คำขอ<select className="form-control" value={request} onChange={e=>setRequest(e.target.value)}>
+                {['ลบบัญชีและข้อมูลส่วนบุคคล','ลบข้อมูลบางส่วน','เข้าถึงหรือขอสำเนา','แก้ไขข้อมูล','โอนข้อมูล','จำกัดการใช้หรือคัดค้าน','ถอนความยินยอม','สอบถามหรือร้องเรียน'].map(v=><option key={v}>{v}</option>)}
+              </select></label>
+              <label>อีเมลติดต่อกลับ<input required type="email" className="form-control" maxLength={254} value={contactInfo} onChange={e=>setContactInfo(e.target.value)}/></label></>:<div role="group" aria-labelledby="fb-type">
                 <p className="form-label" id="fb-type">อยากบอกเราเรื่องอะไร</p>
                 <div className="feedback-type-grid">
                   {TICKET_TYPES.map(t => {
@@ -128,8 +135,7 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
                     );
                   })}
                 </div>
-              </div>
-
+              </div>}
               {ticketType === 'bug' && (
                 <div role="group" aria-labelledby="fb-severity">
                   <p className="form-label" id="fb-severity">กระทบงานในร้านแค่ไหน</p>
@@ -146,14 +152,14 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
               )}
 
               <div>
-                <label className="form-label" htmlFor="fb-message">{ticketType === 'bug' ? 'เกิดอะไรขึ้น' : 'เล่าให้เราฟัง'} *</label>
+                <label className="form-label" htmlFor="fb-message">{rights?'รายละเอียดและขอบเขตที่ต้องการ':ticketType === 'bug' ? 'เกิดอะไรขึ้น' : 'เล่าให้เราฟัง'} *</label>
                 <textarea id="fb-message" className="form-control" rows={4} required maxLength={2000}
-                  aria-describedby="fb-privacy" placeholder={example[1]}
+                  aria-describedby="fb-privacy" placeholder={rights?'เช่น ขอปิดบัญชีที่ลงทะเบียนด้วยอีเมลด้านบน':example[1]}
                   value={message} onChange={event => setMessage(event.target.value)} />
                 <p id="fb-privacy">อย่าใส่รหัสผ่าน รหัส PIN คีย์ส่วนตัว หรือข้อมูลลูกค้า</p>
               </div>
 
-              <details ref={optionalRef} className="fb-optional">
+              {!rights && <><details ref={optionalRef} className="fb-optional">
                 <summary>เพิ่มหัวข้อหรือช่องทางติดต่อกลับ <small>(ไม่บังคับ)</small></summary>
                 <label className="form-label" htmlFor="fb-subject">หัวข้อสั้น ๆ</label>
                 <input id="fb-subject" className="form-control" type="text" maxLength={120}
@@ -174,10 +180,10 @@ function FeedbackForm({ scope, onBack, currentViewName = '', standalone = true }
               <label className="feedback-device-opt">
                 <input type="checkbox" checked={includeDeviceInfo} onChange={event => setIncludeDeviceInfo(event.target.checked)} />
                 <span>แนบชื่อเบราว์เซอร์ ขนาดหน้าจอ และชื่อหน้าที่ใช้ เพื่อช่วยหาสาเหตุ</span>
-              </label>
+              </label></>}
               <button type="submit" className="btn btn-primary btn-large w-full">
                 <Send size={17} aria-hidden="true" />
-                {busy === 'new' ? 'กำลังส่ง…' : 'ส่งเรื่องให้ทีมงาน'}
+                {busy === 'new' ? 'กำลังส่ง…' : rights?'ส่งคำขอให้ตรวจสอบ':'ส่งเรื่องให้ทีมงาน'}
               </button>
             </fieldset>
             {notice && (

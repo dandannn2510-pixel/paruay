@@ -22,7 +22,7 @@ export async function testBrowser(run, { serviceWorkers = 'block' } = {}) {
   context.setDefaultTimeout(5000);
   const errors=[];
   context.on('page',page=>page.on('pageerror',e=>errors.push(e)));
-  try { await run(context, baseURL); if(errors.length) throw errors[0]; }
+  try { await run(context, baseURL, executablePath); if(errors.length) throw errors[0]; }
   finally { await browser.close(); await server.close(); }
 }
 export async function shot(page,path,selector='body') {

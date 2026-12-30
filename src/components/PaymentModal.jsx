@@ -70,9 +70,9 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
   };
 
   // 1-Tap Exact Cash Checkout (saves 2 clicks on every exact-cash sale!)
-  const handleOneTapExactCash = () => {
+  const handleOneTapExactCash = async () => {
     playClickSound();
-    const sale = onCompleteSale({
+    const sale = await onCompleteSale({
       paymentMethod: 'cash',
       payments: null,
       cashReceived: netTotal,
@@ -110,7 +110,7 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
     }
   };
 
-  const handleConfirmPayment = () => {
+  const handleConfirmPayment = async () => {
     setErrorMsg('');
     if (method === 'cash' && (!changeInfo.sufficient || receivedCashSatang === 0)) {
       playErrorBuzz();
@@ -140,7 +140,7 @@ function PaymentModalInner({ onClose, onCompleteSale }) {
           ]
         : null;
 
-    const sale = onCompleteSale({
+    const sale = await onCompleteSale({
       paymentMethod: method,
       payments,
       cashReceived:

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
-  fetchDirectory, saveStoreNote, fetchAdminOverview, fetchAdminTickets, updateAdminTicket, checkSystemServicesHealth, ticketsCsv,
+  fetchAccessLog, fetchDirectory, saveStoreNote, fetchAdminOverview, fetchAdminTickets, updateAdminTicket, checkSystemServicesHealth, ticketsCsv,
 } from '../services/adminService';
 import { TICKET_TYPES, TICKET_STATUS_LABELS, TICKET_SEVERITIES } from '../services/feedbackService';
 import { useAdminLive, useAdminQuery } from '../hooks/useAdminLive';
@@ -338,7 +338,7 @@ function Directory({data:d,error,userId,filters,change,reload,overview}) {
       <div><span>เปิดเว็บวันนี้</span><b>{number(today?.views||0)}</b><small>รวมโหลดซ้ำ</small></div>
     </div>
     <details><summary>สถิติรายวัน · 30 วันล่าสุด</summary>
-      <p>แสดงวันที่มีข้อมูลตามเวลาไทย เริ่มนับตั้งแต่ติดตั้ง ใช้รหัสสุ่มแยกตามเบราว์เซอร์และวัน รวมผู้ใช้เดิมที่กลับมา ไม่รวมเครื่องที่ปิดการติดตาม ตัวเลขเป็นค่าประมาณ</p>
+      <p>แสดงวันที่มีข้อมูลตามเวลาไทย นับเมื่อผู้ใช้อนุญาต ใช้รหัสสุ่มแยกตามเบราว์เซอร์และวัน รวมผู้ใช้เดิมที่กลับมา ไม่รวมเครื่องที่ปิดการติดตาม ตัวเลขเป็นค่าประมาณ</p>
       {d.traffic?.map(t=><div key={t.day} className="ba-pair"><span>{t.day}</span><b>{number(t.visitors)} เบราว์เซอร์ · {number(t.views)} ครั้ง</b></div>)}
     </details>
     {overview?<button className="btn btn-secondary" onClick={()=>change()}>เปิดรายชื่อร้านและบัญชีทั้งหมด →</button>:<>
@@ -363,6 +363,14 @@ function Directory({data:d,error,userId,filters,change,reload,overview}) {
 }
 
 
+const eventNames={admin_beta_overview:'ดูภาพรวม',admin_beta_inbox:'อ่านกล่องรับเรื่อง',admin_directory:'ดึงรายชื่อบัญชีและร้าน',admin_note_store:'แก้โน้ตร้าน',admin_save_ticket:'แก้เรื่องแจ้ง',beta_ai_usage_today:'ดูโควตา',admin_access_recent:'อ่านประวัติ'};
+function AccessLog({userId,refresh}){
+ const {data,error}=useAdminQuery(fetchAccessLog,userId,refresh);
+ return <section className="ba-panel"><h3>ประวัติการเข้าถึงของแอดมิน</h3>
+ <p>100 รายการล่าสุด รวมการโหลดอัตโนมัติ เวลาไทย · แสดงรหัสผู้ดูแลและรหัสรายการที่แก้ไข</p>
+ {error&&<p role="alert">{error}</p>}
+ {data?.map(row=><div className="ba-pair" key={row.id}><span>{date(row.opened,true)} · {row.actor.slice(0,8)}</span><b>{eventNames[row.section]} {row.target?.slice(0,8)}</b></div>)}</section>
+}
 function Health({ stats, userId, refresh, openInbox }) {
   const { getMfaStatus, signOutAllDevices } = useAuth();
   const { data, error } = useAdminQuery(checkSystemServicesHealth, userId, refresh);
@@ -449,7 +457,7 @@ function AdminConsole({ userId }) {
     setRefresh(n => n + 1);
   }
   const tabs = {
-    overview: 'ภาพรวม', tickets: 'กล่องรับเรื่อง', directory: 'ร้านและผู้ใช้', health: 'สถานะระบบ',
+    overview: 'ภาพรวม', tickets: 'กล่องรับเรื่อง', directory: 'ร้านและผู้ใช้', health: 'สถานะระบบ', access:'ประวัติแอดมิน',
   };
   return (
     <div className="page-shell beta-admin">
@@ -491,6 +499,7 @@ function AdminConsole({ userId }) {
           {tab === 'tickets' && <Inbox key={JSON.stringify(filters)} userId={userId} refresh={refresh+version.feedback} filters={filters}
             setFilters={setFilters} onSaved={id => reload('บันทึกเรื่อง #' + id.slice(0, 8) + ' แล้ว')} />}
           {tab === 'directory' && <Directory {...directory} userId={userId} filters={lookup} change={setLookup} reload={reload}/>}
+          {tab === 'access' && <AccessLog userId={userId} refresh={refresh}/>}
           {tab === 'health' && <Health stats={stats} userId={userId} refresh={refresh+version.quota} openInbox={openInbox} />}
         </>
       )}

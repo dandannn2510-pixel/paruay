@@ -107,7 +107,7 @@ await testBrowser(async (context,baseURL) => {
   assert.match(await p.locator('.payment-modal').innerText(),/36.00/);
   await snap('07-cash','.payment-modal',true);
   await click('บันทึกการรับเงินสด');
-  await p.getByText('บันทึกการขายแล้ว',{exact:true}).waitFor();
+  await p.getByText('บันทึกบิลในเครื่องแล้ว',{exact:true}).waitFor();
   await nav('รายงานและปิดกะ');
   await snap('08-report','.reports-layout');
   assert.match(await p.locator('.reports-layout .metric-card').first().innerText(),/64.00.*1 บิล/s);

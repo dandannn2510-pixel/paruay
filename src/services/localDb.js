@@ -96,6 +96,25 @@ export async function idbDelete(key) {
 // ----------------------------------------------------------------------------
 // Offline Sync Queue Persistence (Idempotency Key = Primary Key)
 // ----------------------------------------------------------------------------
+// A receipt can be shown only once both the sale and the retry record commit.
+export async function commitSale(bundle,sale) {
+  const db=await openDb();
+  if (!db) throw new Error('No persistent storage');
+  const key='tenant_bundle_'+bundle.storeId;
+  const now=new Date().toISOString();
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction([STORE_KV,STORE_SYNC_QUEUE],'readwrite',{durability:'strict'});
+      tx.oncomplete=resolve;
+      tx.onabort=()=>reject(tx.error);
+      tx.objectStore(STORE_KV).put(bundle,key);
+      tx.objectStore(STORE_SYNC_QUEUE).add({idempotencyKey:sale.idempotencyKey,
+        storeId:bundle.storeId,type:'sale',payload:sale,status:'pending',retries:0,createdAt:now,updatedAt:now});
+    });
+    memoryFallback.set(key,bundle);
+  } finally { db.close(); }
+}
+
 export async function enqueueSyncOp(operation) {
   const record = {
     idempotencyKey: operation.idempotencyKey,

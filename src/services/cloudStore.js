@@ -264,116 +264,7 @@ export async function hydrateStoreFromCloud(storeId) {
     const error = prodRes.error || salesRes.error || expRes.error || ordRes.error;
     if (error) return { ok: false, reason: 'โหลดข้อมูลร้านไม่ครบ กรุณาซิงก์ใหม่' };
 
-    const products = (prodRes.data || []).map((row) => {
-      const rawUnits = Array.isArray(row.product_units) ? row.product_units : [];
-      const aliasBarcodes = rawUnits
-        .filter((u) => u.unit_name === ALIAS_UNIT_MARKER && u.barcode)
-        .map((u) => String(u.barcode).trim())
-        .filter(Boolean);
-      const units = rawUnits
-        .filter((u) => u.unit_name !== ALIAS_UNIT_MARKER)
-        .map((u) => ({
-          id: u.id,
-          unitName: u.unit_name,
-          barcode: u.barcode || '',
-          conversionRate: Number(u.conversion_rate) || 1,
-          sellPrice: satangToBaht(u.selling_price_satang),
-        }));
-
-      return {
-        id: row.id,
-        name: row.custom_name,
-        barcode: row.local_barcode || '',
-        aliasBarcodes,
-        categoryId: row.category_id || 'cat_dry_food',
-        type: row.product_type || 'packaged',
-        isWeighted: Boolean(row.is_weighted),
-        unit: row.selling_unit || row.base_unit || 'ชิ้น',
-        baseUnit: row.base_unit || 'ชิ้น',
-        costPrice: satangToBaht(row.purchase_cost_satang),
-        sellPrice: satangToBaht(row.selling_price_satang),
-        stock: Number(row.stock_quantity) || 0,
-        minStockAlert: Number(row.minimum_stock) || 5,
-        image: row.custom_image_url || '',
-        publishOnline: Boolean(row.publish_online),
-        active: row.active_status !== false,
-        updatedAt: row.updated_at,
-        units,
-      };
-    });
-
-    const salesHistory = (salesRes.data || []).map((s) => ({
-      id: s.id,
-      storeId: s.store_id,
-      idempotencyKey: s.idempotency_key,
-      billNumber: s.bill_number,
-      createdAt: s.created_at,
-      cashierName: s.cashier_name,
-      subtotalSatang: Number(s.subtotal_satang) || 0,
-      discountSatang: Number(s.discount_satang) || 0,
-      totalSatang: Number(s.total_satang) || 0,
-      cogsSatang: Number(s.cogs_satang) || 0,
-      hasIncompleteCost: Boolean(s.has_incomplete_cost),
-      subtotal: satangToBaht(s.subtotal_satang),
-      discount: satangToBaht(s.discount_satang),
-      total: satangToBaht(s.total_satang),
-      paymentMethod: s.payment_method,
-      cashReceivedSatang: Number(s.cash_received_satang) || 0,
-      changeSatang: Number(s.change_satang) || 0,
-      cashReceived: satangToBaht(s.cash_received_satang),
-      change: satangToBaht(s.change_satang),
-      status: s.status || 'completed',
-      refundedAt: s.reversed_at,
-      refundReason: s.void_reason,
-      trackStock: s.track_stock !== false,
-      payments: s.payment_parts || [],
-      items: (s.sale_items || []).map((it) => ({
-        productId: it.store_product_id,
-        name: it.product_name_snapshot,
-        unit: it.unit_name,
-        conversionRate: Number(it.conversion_rate) || 1,
-        qty: Number(it.qty_sold) || 1,
-        qtyBaseDeducted: Number(it.qty_base_deducted) || 1,
-        unitCostSatangSnapshot: Number(it.unit_cost_satang_snapshot) || 0,
-        unitPriceSatangSnapshot: Number(it.unit_price_satang_snapshot) || 0,
-        sellPrice: satangToBaht(it.unit_price_satang_snapshot),
-        costPrice: satangToBaht(it.unit_cost_satang_snapshot),
-        subtotalSatang: Number(it.line_total_satang) || 0,
-        subtotal: satangToBaht(it.line_total_satang),
-        isWeighted: Boolean(it.is_weighted),
-      })),
-    }));
-
-    const expenses = (expRes.data || []).map((e) => ({
-      id: e.id,
-      category: e.category,
-      description: e.description,
-      amountSatang: Number(e.amount_satang) || 0,
-      amount: satangToBaht(e.amount_satang),
-      expenseDate: e.expense_date,
-      createdAt: e.created_at,
-    }));
-
-    const onlineOrders = (ordRes.data || []).map((o) => ({
-      id: o.id,
-      storeId: o.store_id,
-      orderNumber: o.order_number,
-      customerName: o.customer_name,
-      customerPhone: o.customer_phone,
-      pickupNote: o.pickup_note || '',
-      totalSatang: Number(o.total_satang) || 0,
-      total: satangToBaht(o.total_satang),
-      status: o.status,
-      createdAt: o.created_at,
-      items: (o.online_order_items || []).map((it) => ({
-        productId: it.store_product_id,
-        name: it.product_name_snapshot,
-        qty: Number(it.qty_base) || 1,
-        sellPrice: satangToBaht(it.unit_price_satang),
-      })),
-    }));
-
-    return { ok: true, products, salesHistory, expenses, onlineOrders };
+    return mapRows(prodRes,salesRes,expRes,ordRes);
   } catch (err) {
     return { ok: false, reason: err?.message || 'cloud_fetch_error' };
   }
@@ -675,4 +566,144 @@ export async function fetchPublicCloudCatalog(storeId) {
   } catch {
     return [];
   }
+}
+
+function mapRows(prodRes,salesRes,expRes,ordRes) {
+    const products = (prodRes.data || []).map((row) => {
+      const rawUnits = Array.isArray(row.product_units) ? row.product_units : [];
+      const aliasBarcodes = rawUnits
+        .filter((u) => u.unit_name === ALIAS_UNIT_MARKER && u.barcode)
+        .map((u) => String(u.barcode).trim())
+        .filter(Boolean);
+      const units = rawUnits
+        .filter((u) => u.unit_name !== ALIAS_UNIT_MARKER)
+        .map((u) => ({
+          id: u.id,
+          unitName: u.unit_name,
+          barcode: u.barcode || '',
+          conversionRate: Number(u.conversion_rate) || 1,
+          sellPrice: satangToBaht(u.selling_price_satang),
+        }));
+
+      return {
+        id: row.id,
+        name: row.custom_name,
+        barcode: row.local_barcode || '',
+        aliasBarcodes,
+        categoryId: row.category_id || 'cat_dry_food',
+        type: row.product_type || 'packaged',
+        isWeighted: Boolean(row.is_weighted),
+        unit: row.selling_unit || row.base_unit || 'ชิ้น',
+        baseUnit: row.base_unit || 'ชิ้น',
+        costPrice: satangToBaht(row.purchase_cost_satang),
+        sellPrice: satangToBaht(row.selling_price_satang),
+        stock: Number(row.stock_quantity) || 0,
+        minStockAlert: Number(row.minimum_stock) || 5,
+        image: row.custom_image_url || '',
+        publishOnline: Boolean(row.publish_online),
+        active: row.active_status !== false,
+        updatedAt: row.updated_at,
+        units,
+      };
+    });
+
+    const salesHistory = (salesRes.data || []).map((s) => ({
+      id: s.id,
+      storeId: s.store_id,
+      idempotencyKey: s.idempotency_key,
+      billNumber: s.bill_number,
+      createdAt: s.created_at,
+      cashierName: s.cashier_name,
+      subtotalSatang: Number(s.subtotal_satang) || 0,
+      discountSatang: Number(s.discount_satang) || 0,
+      totalSatang: Number(s.total_satang) || 0,
+      cogsSatang: Number(s.cogs_satang) || 0,
+      grossProfitSatang: Number(s.total_satang)-Number(s.cogs_satang),
+      hasIncompleteCost: Boolean(s.has_incomplete_cost),
+      subtotal: satangToBaht(s.subtotal_satang),
+      discount: satangToBaht(s.discount_satang),
+      total: satangToBaht(s.total_satang),
+      paymentMethod: s.payment_method,
+      cashReceivedSatang: Number(s.cash_received_satang) || 0,
+      changeSatang: Number(s.change_satang) || 0,
+      cashReceived: satangToBaht(s.cash_received_satang),
+      change: satangToBaht(s.change_satang),
+      status: s.status || 'completed',
+      refundedAt: s.reversed_at,
+      refundReason: s.void_reason,
+      trackStock: s.track_stock !== false,
+      payments: s.payment_parts || [],
+      items: (s.sale_items || []).map((it) => ({
+        productId: it.store_product_id,
+        name: it.product_name_snapshot,
+        unit: it.unit_name,
+        conversionRate: Number(it.conversion_rate) || 1,
+        qty: Number(it.qty_sold) || 1,
+        qtyBaseDeducted: Number(it.qty_base_deducted) || 1,
+        unitCostSatangSnapshot: Number(it.unit_cost_satang_snapshot) || 0,
+        unitPriceSatangSnapshot: Number(it.unit_price_satang_snapshot) || 0,
+        sellPrice: satangToBaht(it.unit_price_satang_snapshot),
+        costPrice: satangToBaht(it.unit_cost_satang_snapshot),
+        subtotalSatang: Number(it.line_total_satang) || 0,
+        subtotal: satangToBaht(it.line_total_satang),
+        isWeighted: Boolean(it.is_weighted),
+      })),
+    }));
+
+    const expenses = (expRes.data || []).map((e) => ({
+      id: e.id,
+      category: e.category,
+      description: e.description,
+      amountSatang: Number(e.amount_satang) || 0,
+      amount: satangToBaht(e.amount_satang),
+      expenseDate: e.expense_date,
+      createdAt: e.created_at,
+    }));
+
+    const onlineOrders = (ordRes.data || []).map((o) => ({
+      id: o.id,
+      storeId: o.store_id,
+      orderNumber: o.order_number,
+      customerName: o.customer_name,
+      customerPhone: o.customer_phone,
+      pickupNote: o.pickup_note || '',
+      totalSatang: Number(o.total_satang) || 0,
+      total: satangToBaht(o.total_satang),
+      status: o.status,
+      createdAt: o.created_at,
+      items: (o.online_order_items || []).map((it) => ({
+        productId: it.store_product_id,
+        name: it.product_name_snapshot,
+        qty: Number(it.qty_base) || 1,
+        sellPrice: satangToBaht(it.unit_price_satang),
+      })),
+    }));
+
+    return { ok: true, products, salesHistory, expenses, onlineOrders };
+}
+
+function attach(parents, children, key, field) {
+  const grouped = new Map();
+  for (const item of children) {
+    if (!grouped.has(item[key])) grouped.set(item[key],[]);
+    grouped.get(item[key]).push(item);
+  }
+  return parents.map(row=>({...row,[field]:grouped.get(row.id)||[]}));
+}
+
+// Keep the exact server representation (including bigint values) alongside
+// the display data. The browser never reconstructs database rows for import.
+export function archiveView(archive) {
+  const {tables:t}=JSON.parse(archive.body);
+  const data=mapRows(
+    {data:attach(t.store_products,t.product_units,'store_product_id','product_units')},
+    {data:attach(t.sales,t.sale_items,'sale_id','sale_items')},
+    {data:t.expenses},
+    {data:attach(t.online_orders,t.online_order_items,'online_order_id','online_order_items')});
+  data.customers=t.customers.map(c=>({id:c.id,storeId:c.store_id,displayName:c.display_name,
+    phone:c.phone,points:c.points_balance,memberCode:c.member_code,tier:c.tier,
+    marketingConsent:c.marketing_consent,createdAt:c.created_at}));
+  data.stockMovements=t.inventory_movements.map(m=>({id:m.id,productId:m.store_product_id,
+    type:m.movement_type,qty:Number(m.qty_base_delta),reason:m.reason,timestamp:m.created_at,billRef:m.reference_id,unitCostSatang:Number(m.unit_cost_satang)}));
+  return data;
 }

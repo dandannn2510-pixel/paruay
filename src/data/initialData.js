@@ -367,7 +367,7 @@ export const INITIAL_SETTINGS = {
   soundEnabled: true,
   scannerBeep: true,
   vibrateOnScan: true,
-  allowNegativeStock: true,
+  allowNegativeStock: false,
   stockTrackingEnabled: true, // false = โหมดคิดเงินอย่างเดียว (ไม่คุมสต็อก/ไม่นับชิ้น)
 };
 

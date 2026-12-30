@@ -74,3 +74,5 @@ export const fetchDirectory=(id,filters,signal)=>adminRpc(id,'admin_directory',{
 export const saveStoreNote=(id,store,body,rev)=>adminRpc(id,'admin_note_store',{
   p_store:store,p_body:body,p_rev:rev
 });
+
+export const fetchAccessLog=(id,signal)=>adminRpc(id,'admin_access_recent',{},signal);

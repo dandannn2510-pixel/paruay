@@ -37,7 +37,7 @@ export function LabelReaderDialog({ ref }) {
       <h3 className="mb-2">อ่านฉลากรูปนี้อย่างไร</h3>
       <p className="text-sm mb-3">
         หากเลือก Gemini พารวยจะส่งรูปนี้ให้ Google ช่วยอ่านชื่อและหมวดสินค้า
-        ถ่ายให้เห็นเฉพาะฉลาก หลีกเลี่ยงใบหน้าและข้อมูลลูกค้า
+        ส่งเฉพาะรูปฉลากที่มีสิทธิ์ใช้ ห้ามส่งใบหน้า ข้อมูลส่วนตัวหรือความลับ Google อาจใช้รูปเพื่อปรับปรุงบริการและให้คนตรวจได้ หากไม่แน่ใจให้อ่านบนเครื่อง
       </p>
       <div style={{ display: 'grid', gap: 8 }}>
         <button type="button" className="btn btn-secondary" onClick={() => dialogRef.current.close('local')}>

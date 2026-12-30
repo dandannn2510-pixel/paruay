@@ -1,3 +1,4 @@
+import { LegalLinks } from './LegalPage';
 import React, { useState } from 'react';
 import { ArrowLeft, Mail, Lock, User, AlertCircle, CheckCircle2, Store, ShieldCheck, KeyRound, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -93,6 +94,7 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
 
   const handleGoogle = async () => {
     setError('');
+    if(!termsAccepted){ setError('กรุณาอ่านและยอมรับเงื่อนไขก่อนใช้ Google ซึ่งอาจสร้างบัญชีใหม่'); return; }
     const res = await signInWithGoogle();
     if (!res.success) setError(res.error);
   };
@@ -145,6 +147,8 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
           </div>
         )}
 
+        <LegalLinks/>
+        {mode!=='forgot' && <p className="text-sm">รุ่นทดลองฟรี · ใช้ข้อมูลสมมติ อย่าใช้เป็นบัญชีหลัก บิลอาจซิงก์ไม่ครบ ตรวจเงินจริงและสำรองทุกวัน สิทธิ์พนักงานมีผลเฉพาะเครื่อง</p>}
         <form onSubmit={handleSubmit} className="auth-form">
           {mode === 'signup' && (
             <div className="form-group">
@@ -215,21 +219,21 @@ export function AuthView({ initialMode = 'login', onBack, onEnterDemo }) {
             </div>
           )}
 
-          {mode === 'signup' && (
+          {mode !== 'forgot' && (
             <label className="flex items-start gap-2 text-xs text-muted mb-2 cursor-pointer" style={{ lineHeight: 1.5 }}>
               <input
                 type="checkbox"
                 checked={termsAccepted}
                 onChange={(e) => setTermsAccepted(e.target.checked)}
-                required
+                required={mode==='signup'}
                 style={{ marginTop: 3 }}
               />
               <span>
-                ยอมรับ{' '}
+                {mode==='login'?'สำหรับ Google เท่านั้น · ':''}ยอมรับ{' '}
                 <button type="button" className="text-link-btn" onClick={() => setLegalDialog('terms')}>
                   ข้อตกลงการทดลองใช้งาน
                 </button>{' '}
-                และ{' '}
+                และรับทราบ{' '}
                 <button type="button" className="text-link-btn" onClick={() => setLegalDialog('privacy')}>
                   นโยบายความเป็นส่วนตัว
                 </button>{' '}

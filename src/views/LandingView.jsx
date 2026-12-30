@@ -1,3 +1,4 @@
+import { LegalLinks } from './LegalPage';
 import { useState } from 'react';
 import { ArrowRight, BookOpen, Plus, Minus, RotateCcw, Menu, X, Download } from 'lucide-react';
 import { FloatingFeedbackButton } from '../components/FloatingFeedbackButton';
@@ -124,6 +125,7 @@ export function LandingView({onStartSignup, onStartLogin, onEnterDemo, onOpenToo
       </section>
     </main>
     <footer className="shop-width">
+      <LegalLinks/>
       <b>พารวย · โปรแกรมขายหน้าร้าน</b>
       <details><summary>ข้อมูลที่ใช้ระหว่างทดลอง</summary>
         <p>บิลในร้านตัวอย่างเก็บในเบราว์เซอร์นี้ คนที่ใช้เครื่องเดียวกันอาจเห็นได้ โปรดใช้ข้อมูลสมมติ เมื่อสมัครและเปิดร้านออนไลน์กับระบบ ข้อมูลบัญชีและรายการที่ซิงก์จะถูกส่งไปยังฐานข้อมูลของบริการ ควรสำรองข้อมูลเป็นประจำ</p>

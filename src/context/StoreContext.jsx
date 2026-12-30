@@ -21,10 +21,10 @@ import { playScanBeep, playCashRegisterChime } from '../utils/sound';
 import { getSupabaseClient, testSupabaseConnection } from '../utils/supabase';
 import { hashSecret, verifySecret, generateIdempotencyKey } from '../utils/crypto';
 import { bahtToSatang, satangToBaht, calcLineTotalSatang, getBangkokDateKey } from '../utils/money';
-import { idbGet, idbSet, listSyncOps } from '../services/localDb';
+import { commitSale, idbGet, idbSet, listSyncOps } from '../services/localDb';
 import { queueOfflineOperation, flushSyncQueue, getActiveDbProvider } from '../services/syncEngine';
 import {
-  hydrateStoreFromCloud,
+  hydrateStoreFromCloud, archiveView,
   upsertCloudStoreProduct,
   upsertCloudStoreProductsBatch,
   deleteCloudStoreProduct,
@@ -376,6 +376,7 @@ function StoreProviderInner({ children, auth }) {
   // Persist tenant bundle to IndexedDB + lightweight localStorage mirror (DEBOUNCED 450ms to prevent mobile UI freeze on every tap!)
   const persistTimerRef = useRef(null);
   const latestBundleRef = useRef(null);
+  const checkoutPending = useRef(false);
 
   useEffect(() => {
     if (!storeId || storeId === 'guest' || hydratedStoreId !== storeId) return;
@@ -402,7 +403,7 @@ function StoreProviderInner({ children, auth }) {
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     persistTimerRef.current = setTimeout(() => {
       const snap = latestBundleRef.current;
-      if (!snap) return;
+      if (!snap || checkoutPending.current) return;
       idbSet(`tenant_bundle_${snap.storeId}`, snap.bundle);
       writeLsSafe(snap.prefix + 'products', snap.bundle.products);
       writeLsSafe(snap.prefix + 'settings', snap.bundle.settings);
@@ -438,7 +439,7 @@ function StoreProviderInner({ children, auth }) {
   useEffect(() => {
     const flushNow = () => {
       const snap = latestBundleRef.current;
-      if (!snap) return;
+      if (!snap || checkoutPending.current) return;
       idbSet(`tenant_bundle_${snap.storeId}`, snap.bundle);
       writeLsSafe(snap.prefix + 'products', snap.bundle.products);
       writeLsSafe(snap.prefix + 'settings', snap.bundle.settings);
@@ -460,7 +461,7 @@ function StoreProviderInner({ children, auth }) {
       onStatusChange: (st) => setCloudSyncStatus(st),
     });
     if (isCloudBackedStore && res.remaining) {
-      setLastSyncError('ยังมีรายการค้าง กรุณาตรวจอินเทอร์เน็ตและลองอีกครั้ง หากยังค้างให้สำรองข้อมูลและแจ้งปัญหา');
+      setLastSyncError(res.conflicts?'สต็อกขัดแย้ง บิลยังไม่เข้าระบบกลาง กรุณาตรวจสินค้าและยอดรับเงินจริง':'ยังมีรายการค้าง กรุณาตรวจอินเทอร์เน็ตและลองอีกครั้ง หากยังค้างให้สำรองข้อมูลและแจ้งปัญหา');
       setCloudSyncStatus(res.offline ? 'offline' : 'attention');
     } else if (isCloudBackedStore) {
       const cloud = await hydrateStoreFromCloud(storeId);
@@ -734,7 +735,7 @@ function StoreProviderInner({ children, auth }) {
   };
 
   // ---------- CHECKOUT, REFUND & VOID ----------
-  const checkoutSale = ({
+  const checkoutSale = async ({
     paymentMethod = 'cash',
     payments = null,
     cashReceived = 0,
@@ -782,22 +783,16 @@ function StoreProviderInner({ children, auth }) {
         : res.sale;
 
     enrichedSale.trackStock = stockTrackingOn;
+    enrichedSale.allowNegativeStock = settings.allowNegativeStock===true;
     enrichedSale.localShiftId = activeShift?.id;
     if (!res.duplicate) {
-      if (stockTrackingOn) {
-        setProducts(res.nextProducts);
-        if (res.newMovements.length > 0) {
-          setStockMovements((prev) => [...res.newMovements, ...prev]);
-        }
-      }
-      setSalesHistory((prev) => [enrichedSale, ...prev]);
-
+      if (checkoutPending.current || !latestBundleRef.current) return null;
+      let nextCustomers=customers, nextShift=activeShift;
       // Award loyalty points (1 point per 25 Baht spent) if customer attached
       if (customerId) {
         const earnedPoints = Math.floor(res.sale.total / 25);
         if (earnedPoints > 0) {
-          setCustomers((prev) =>
-            prev.map((c) => {
+          nextCustomers=customers.map((c) => {
               if (c.id !== customerId) return c;
               const nextPoints = (c.points || 0) + earnedPoints;
               const nextTier = nextPoints >= 500 ? 'gold' : nextPoints >= 150 ? 'silver' : 'member';
@@ -809,8 +804,7 @@ function StoreProviderInner({ children, auth }) {
                 visitCount: (c.visitCount || 0) + 1,
                 lastPurchaseAt: res.sale.createdAt,
               };
-            })
-          );
+            });
         }
       }
 
@@ -828,12 +822,11 @@ function StoreProviderInner({ children, auth }) {
               .filter((p) => p.method === 'promptpay' || p.method === 'transfer')
               .reduce((s, p) => s + p.amountSatang, 0);
 
-        setActiveShift((prev) => {
-          if (!prev) return prev;
+        const prev=activeShift;
           const nextTotalSatang = (prev.totalSalesSatang ?? bahtToSatang(prev.totalSales)) + res.sale.totalSatang;
           const nextCashSatang = (prev.cashSalesSatang ?? bahtToSatang(prev.cashSales)) + saleCashSatang;
           const nextPromptSatang = (prev.promptpaySalesSatang ?? bahtToSatang(prev.promptpaySales)) + salePromptSatang;
-          return {
+          nextShift = {
             ...prev,
             totalSalesSatang: nextTotalSatang,
             cashSalesSatang: nextCashSatang,
@@ -843,20 +836,27 @@ function StoreProviderInner({ children, auth }) {
             promptpaySales: satangToBaht(nextPromptSatang),
             billCount: (prev.billCount || 0) + 1,
           };
-        });
       }
-
-      // Queue for offline-first sync & notify peer devices after sale completes
-      queueOfflineOperation({
-        storeId,
-        idempotencyKey: enrichedSale.idempotencyKey,
-        type: 'sale',
-        payload: enrichedSale,
-      }).then(() =>
-        triggerSyncNow().then(() => {
-          notifyPeers('sales');
-        })
-      );
+      const bundle={...latestBundleRef.current.bundle,
+        products:stockTrackingOn?res.nextProducts:products,
+        stockMovements:stockTrackingOn?[...res.newMovements,...stockMovements]:stockMovements,
+        customers:nextCustomers,activeShift:nextShift,cart:[],
+        salesHistory:[enrichedSale,...salesHistory],updatedAt:new Date().toISOString()};
+      checkoutPending.current=true;
+      clearTimeout(persistTimerRef.current);
+      try {
+        await commitSale(bundle,enrichedSale);
+        latestBundleRef.current={storeId,prefix,bundle};
+      } catch {
+        setLastSyncError('บันทึกบิลในเครื่องไม่ได้ โปรดตรวจพื้นที่ว่างและยอดรับเงินจริง');
+        return null;
+      } finally { checkoutPending.current=false; }
+      setProducts(bundle.products);
+      setStockMovements(bundle.stockMovements);
+      setSalesHistory(bundle.salesHistory);
+      setCustomers(nextCustomers);
+      setActiveShift(nextShift);
+      void triggerSyncNow().then(()=>notifyPeers('sales'));
     }
 
     if (settings.soundEnabled) playCashRegisterChime();
@@ -1529,41 +1529,90 @@ function StoreProviderInner({ children, auth }) {
   };
 
   // ---------- FULL STORE BACKUP & RESTORE (DATA PORTABILITY / PDPA) ----------
-  const exportStoreBackup = () => {
-    return {
+  async function ensureSynced() {
+    if (!navigator.onLine || hydratedStoreId!==storeId || cloudSyncStatus!=='connected'
+      || (await listSyncOps(storeId)).some(op=>op.status!=='synced')) {
+      throw new Error('กรุณาต่ออินเทอร์เน็ตและซิงก์รายการค้างให้ครบก่อน');
+    }
+  }
+
+  function includeDeviceFields(local, archive) {
+    const view=archiveView(archive);
+    const combine=(rows,device=[])=>{
+      const map=new Map(device.map(x=>[x.id,x]));
+      for (const row of rows) map.set(row.id,{...map.get(row.id),...row});
+      return [...map.values()];
+    };
+    return {...local, schemaVersion:'paruay_backup_v3', archive,
+      products:view.products, salesHistory:mergeSales(local.salesHistory,view.salesHistory),
+      expenses:view.expenses, onlineOrders:view.onlineOrders,
+      customers:combine(view.customers,local.customers),
+      stockMovements:combine(view.stockMovements,local.stockMovements.filter(m=>!m.billRef || !['sale','refund','void','void_restock'].includes(m.type)))};
+  }
+
+  const exportStoreBackup = async () => {
+    const local = {
       schemaVersion: 'paruay_backup_v2',
       exportedAt: new Date().toISOString(),
       storeId,
       storeName: activeStore?.name || settings.shopName,
       products,
       suppliers,
-      settings: { ...settings, adminPinHash: undefined }, // Never export credential hashes
+      settings: { ...settings, adminPinHash: undefined, adminPin: undefined }, // Never export credential hashes
       salesHistory,
       stockMovements,
       expenses,
       shiftHistory,
       customers,
       promotions,
-      onlineOrders,
+      onlineOrders, activeShift, parkedBills, incompleteQueue,
     };
+    if (!isCloudBackedStore) return local;
+    await ensureSynced();
+    const {data,error}=await getSupabaseClient().rpc('export_shop_v3',{p_store:storeId});
+    if(error||!data?.body) throw new Error('สำรองไม่สำเร็จ ตรวจสิทธิ์เจ้าของร้านและฐานข้อมูลรุ่น 011');
+    return includeDeviceFields(local,data);
   };
 
-  const restoreStoreBackup = (backupObj) => {
-    if (!backupObj || backupObj.schemaVersion !== 'paruay_backup_v2' || !Array.isArray(backupObj.products)) {
+  const restoreStoreBackup = async (backupObj) => {
+    if (!backupObj || backupObj.storeId!==storeId ||
+        backupObj.schemaVersion !== (isCloudBackedStore?'paruay_backup_v3':'paruay_backup_v2') ||
+        !['products','salesHistory','customers','stockMovements','expenses'].every(k=>Array.isArray(backupObj[k]))) {
       return { success: false, error: 'ไฟล์สำรองข้อมูลไม่ถูกต้องหรือไม่รองรับ' };
+    }
+    if (isCloudBackedStore) {
+      try {
+        await ensureSynced();
+        const {archive}=backupObj;
+        const merged=includeDeviceFields(backupObj,archive);
+        const {data,error}=await getSupabaseClient().rpc('restore_shop_v3',{p_store:storeId,p_archive:archive});
+        if(error||!data?.verified) return {success:false,error:error?.code==='P0002'
+          ?'ร้านมีข้อมูลต่างจากไฟล์ จึงไม่เขียนทับ':'ตรวจผลกู้คืนไม่ได้ โปรดตรวจฐานข้อมูลก่อนทำซ้ำ'};
+        backupObj=merged;
+      } catch { return {success:false,error:'ตรวจไฟล์และการซิงก์ก่อนกู้คืน'}; }
     }
     const normalizedProds = backupObj.products.map((p) => ({
       ...p,
-      id: isValidUuid(p.id) ? p.id : createUuid(),
+      id: p.id || createUuid(),
     }));
-    setProducts(normalizedProds);
-    if (isCloudBackedStore && normalizedProds.length > 0) {
-      upsertCloudStoreProductsBatch(storeId, normalizedProds)
-        .then((r) => {
-          if (r.ok) notifyPeers('products');
-        })
-        .catch(() => {});
+    const restored = {...latestBundleRef.current?.bundle, storeId, products:normalizedProds,
+      settings:{...settings,...backupObj.settings,adminPinHash:settings.adminPinHash,adminPin:undefined},
+      activeShift:backupObj.activeShift??null,cart:[],updatedAt:new Date().toISOString()};
+    for (const name of ['suppliers','salesHistory','stockMovements','expenses','shiftHistory','customers',
+      'promotions','onlineOrders','parkedBills','incompleteQueue']) {
+      if (Array.isArray(backupObj[name])) restored[name]=backupObj[name];
     }
+    clearTimeout(persistTimerRef.current);
+    if (!await idbSet('tenant_bundle_'+storeId,restored)) {
+      return {success:false,error:isCloudBackedStore?'ตรวจฐานกลางผ่าน แต่บันทึกลงเครื่องไม่ได้ โปรดตรวจพื้นที่ว่างก่อนลองใหม่':'บันทึกในเครื่องไม่ได้ โปรดตรวจพื้นที่ว่าง'};
+    }
+    latestBundleRef.current={storeId,prefix,bundle:restored};
+    setCart([]);
+    setProducts(normalizedProds);
+    if (backupObj.settings) setSettings(prev=>({...prev,...backupObj.settings,adminPinHash:prev.adminPinHash,adminPin:undefined}));
+    setActiveShift(backupObj.activeShift??null);
+    if (Array.isArray(backupObj.parkedBills)) setParkedBills(backupObj.parkedBills);
+    if (Array.isArray(backupObj.incompleteQueue)) setIncompleteQueue(backupObj.incompleteQueue);
     if (Array.isArray(backupObj.suppliers)) setSuppliers(backupObj.suppliers);
     if (Array.isArray(backupObj.salesHistory)) setSalesHistory(backupObj.salesHistory);
     if (Array.isArray(backupObj.stockMovements)) setStockMovements(backupObj.stockMovements);

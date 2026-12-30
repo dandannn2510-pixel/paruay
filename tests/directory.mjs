@@ -1,0 +1,35 @@
+﻿import {bootstrap,exec,query,deny,owner,other,asUser,db} from './fixture-db.mjs'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+try{
+await bootstrap()
+await exec(readFileSync('migrations/012_admin_directory.sql','utf8'))
+await exec("insert into public.profiles(id,email,full_name) select id,email,'Test' from auth.users on conflict do nothing; update public.profiles set is_platform_admin=true where id='"+owner+"';insert into auth.mfa_factors values('"+owner+"','verified')")
+await exec(readFileSync('migrations/013_admin_access.sql','utf8'))
+await asUser(null)
+await deny('select public.admin_directory()')
+await exec("select public.visit_web('"+other+"'); select public.visit_web('"+other+"')")
+await asUser(owner)
+await deny('select public.admin_directory()')
+await exec("select set_config('request.jwt.claims','{\"aal\":\"aal2\"}',false)")
+const [{id}]=await query("SELECT id FROM public.create_store_with_owner('Demo','demo','grocery','owner@example.org')")
+const note="select public.admin_note_store('"+id+"','internal',0)"
+await exec(note)
+await deny(note,'P0002')
+const [{v}]=await query("select public.admin_directory('Demo',0) v")
+assert.equal(v.accounts[0].stores[0].note,'internal')
+assert.equal(v.registered,2)
+await query('select public.admin_beta_overview(),public.admin_beta_inbox(),public.beta_ai_usage_today()')
+const [{logs}]=await query('select public.admin_access_recent() logs')
+assert.equal(logs.length,6)
+assert.ok(!JSON.stringify(logs).includes('internal'))
+assert.equal(v.traffic[0].visitors,1)
+assert.equal(v.traffic[0].views,2)
+await asUser(other)
+await deny('select public.admin_access_recent()')
+await deny('select * from public.admin_access_events')
+await deny('select public.admin_directory()')
+await deny(note)
+await deny('select * from public.operator_notes')
+console.log('PASS directory, counts, visitor dedup, MFA and notes')
+} catch(e){console.error(e.message,e.where,e.position);process.exitCode=1}finally{await db.close()}
