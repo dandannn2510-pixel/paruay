@@ -1,3 +1,4 @@
+import { AdminVerification } from './components/AdminVerification';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import {
   ShoppingCart,
@@ -306,6 +307,7 @@ export default function App() {
   }
 
   // 3. Authenticated User without a Store -> 4-Step Store Onboarding
+  if (currentUser?.needsAdminMfa) return <AdminVerification key={currentUser.id} />;
   if (needsOnboarding && currentUser?.isPlatformAdmin && currentView !== 'onboarding') {
     return <Suspense fallback={<ViewFallback />}>
       <div className="admin-standalone">

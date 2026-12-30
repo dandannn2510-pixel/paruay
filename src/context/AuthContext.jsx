@@ -91,6 +91,7 @@ function recordLoginAttempt(success) {
 }
 
 export function AuthProvider({ children }) {
+  const [challengeId,setChallengeId] = useState(null);
   const [verifiedAdminId, setVerifiedAdminId] = useState(null);
   const [users, setUsers] = useState(() => safeJsonParse(localStorage.getItem(USERS_KEY), []));
   const [stores, setStores] = useState(() => safeJsonParse(localStorage.getItem(STORES_KEY), []));
@@ -179,6 +180,7 @@ export function AuthProvider({ children }) {
         // Best-effort profile & cloud stores fetch (also reads server-side is_platform_admin flag!)
         const profRes = await ensureCloudProfile(cloudUser).catch(() => ({ ok: false, isPlatformAdmin: false }));
         if (!active || version !== authVersion) return;
+        setChallengeId(profRes.needsAdminMfa ? cloudUser.id : null);
         setVerifiedAdminId(profRes?.isPlatformAdmin ? cloudUser.id : null);
         if (profRes?.isPlatformAdmin) {
           setUsers((prev) =>
@@ -233,11 +235,11 @@ export function AuthProvider({ children }) {
 
     const { data: authSub } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && nextSession?.user) {
+      if ((event === 'SIGNED_IN' || event === 'MFA_CHALLENGE_VERIFIED' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && nextSession?.user) {
         hydrateCloudUser(nextSession.user);
       } else if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !nextSession)) {
         authVersion++;
-        setVerifiedAdminId(null);
+        setVerifiedAdminId(null); setChallengeId(null);
         setSession((prev) => (prev?.authProvider === 'supabase' ? null : prev));
       }
     });
@@ -260,7 +262,7 @@ export function AuthProvider({ children }) {
         }
       : users.find((u) => u.id === session?.userId) || null;
 
-  const currentUser = storedUser && { ...storedUser, isPlatformAdmin: Boolean(verifiedAdminId && verifiedAdminId === storedUser.id && storedUser.authProvider === 'supabase') };
+  const currentUser = storedUser && { ...storedUser, needsAdminMfa: challengeId === storedUser.id && storedUser.authProvider === 'supabase', isPlatformAdmin: Boolean(verifiedAdminId && verifiedAdminId === storedUser.id && storedUser.authProvider === 'supabase') };
 
   const authMode =
     session?.mode === 'demo'
@@ -439,6 +441,7 @@ export function AuthProvider({ children }) {
           const cloudStoresRes = await fetchUserCloudStores(data.user.id);
           const cloudStores = cloudStoresRes.ok ? cloudStoresRes.stores : [];
 
+          setChallengeId(profRes.needsAdminMfa ? data.user.id : null);
           setVerifiedAdminId(profRes?.isPlatformAdmin ? data.user.id : null);
           const cloudUserRec = {
             id: data.user.id,
@@ -548,7 +551,7 @@ export function AuthProvider({ children }) {
     if (supabase && session?.authProvider === 'supabase') {
       try { await supabase.auth.signOut(); } catch { /* ignore */ }
     }
-    setVerifiedAdminId(null);
+    setVerifiedAdminId(null); setChallengeId(null);
     setSession(null);
   };
 
@@ -563,7 +566,7 @@ export function AuthProvider({ children }) {
       }
     }
     appendAudit('sessions_revoked_global', 'profile', currentUser?.id || '', {}, currentUser?.email || '');
-    setVerifiedAdminId(null);
+    setVerifiedAdminId(null); setChallengeId(null);
     setSession(null);
     return { success: true };
   };
@@ -606,11 +609,18 @@ export function AuthProvider({ children }) {
       code: String(code || '').trim(),
     });
     if (verErr) return { success: false, error: 'รหัส 6 หลักไม่ถูกต้อง ลองใหม่อีกครั้ง' };
+    if (currentUser?.needsAdminMfa) {
+      const check = await supabase.rpc('is_platform_admin');
+      if (check.error || check.data !== true) return {success:false,error:'ตรวจสิทธิ์ไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่'};
+      setVerifiedAdminId(currentUser.id);
+      setChallengeId(null);
+    }
     appendAudit('mfa_totp_enabled', 'profile', currentUser?.id || '', {}, currentUser?.email || '');
     return { success: true };
   };
 
   const unenrollMfaFactor = async (factorId) => {
+    if (currentUser?.isPlatformAdmin) return {success:false,error:'บัญชีผู้ดูแลต้องคงการยืนยันสองขั้นตอนไว้'};
     const supabase = getSupabaseClient();
     if (!supabase) return { success: false, error: 'ไม่พบการเชื่อมต่อคลาวด์' };
     const { error } = await supabase.auth.mfa.unenroll({ factorId });

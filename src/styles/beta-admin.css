@@ -172,3 +172,14 @@
  .beta-admin .ba-tabs {gap:3px}
  .beta-admin .ba-stats {padding-inline:10px}
 }
+
+.op-dir {overflow-wrap:anywhere;margin-bottom:16px}
+.op-dir summary {cursor:pointer;padding:13px 0;font-weight:600}
+.op-dir small {display:block;color:var(--text-secondary);font-weight:400}
+.op-dir form {display:flex;gap:10px;margin:14px 0}
+.op-dir input {min-width:0}
+.op-account,.op-store {border-top:1px solid #8884}
+.op-store {padding:0 12px 14px;border-left:3px solid #b73a31;margin:12px 0}
+.op-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:0 24px}
+.op-store label {display:block;margin:15px 0 8px}
+.op-store textarea {width:100%;height:auto}

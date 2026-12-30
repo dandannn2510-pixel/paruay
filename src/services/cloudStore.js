@@ -66,11 +66,14 @@ export async function ensureCloudProfile(user) {
   );
   // Read authoritative server-side admin verification via RPC (requires confirmed email!)
   // Deny by default if RPC is unavailable or returns anything other than true.
-  let isPlatformAdmin = false;
+  let isPlatformAdmin = false, needsAdminMfa = false;
   try {
-    const { data: adminFlag, error: adminErr } = await supabase.rpc('is_platform_admin');
-    if (!adminErr && adminFlag === true) {
-      isPlatformAdmin = true;
+    const eligible = await supabase.rpc('admin_eligible');
+    if (eligible.data === true && !eligible.error) {
+      needsAdminMfa = true;
+      const verified = await supabase.rpc('is_platform_admin');
+      isPlatformAdmin = !verified.error && verified.data === true;
+      needsAdminMfa = !isPlatformAdmin;
     }
   } catch {
     isPlatformAdmin = false;
@@ -84,7 +87,7 @@ export async function ensureCloudProfile(user) {
 
   return {
     ok: true,
-    isPlatformAdmin,
+    isPlatformAdmin, needsAdminMfa,
     fullName: prof?.full_name || '',
   };
 }

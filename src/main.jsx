@@ -106,3 +106,21 @@ createRoot(document.getElementById('root')).render(
     </ErrorBoundary>
   </StrictMode>
 );
+
+// One anonymous page load per document, outside React StrictMode.
+async function recordVisit(){
+  if(location.hostname!=='www.paruay.top'||navigator.doNotTrack==='1'||navigator.globalPrivacyControl||navigator.webdriver)return;
+  try {
+    const day=new Date(Date.now()+7*3600000).toISOString().slice(0,10);
+    const key='paruay-visit-day';
+    let visit=JSON.parse(localStorage.getItem(key)||'null');
+    if(visit?.day!==day){
+      visit={day,id:crypto.randomUUID()};
+      localStorage.setItem(key,JSON.stringify(visit));
+    }
+    const {getSupabaseClient,getSupabaseConfig}=await import('./utils/supabase.js');
+    if(getSupabaseConfig().url!==import.meta.env.VITE_SUPABASE_URL?.trim())return;
+    await getSupabaseClient()?.rpc('visit_web',{p_device:visit.id});
+  } catch { /* Metrics must never interrupt checkout. */ }
+}
+void recordVisit();

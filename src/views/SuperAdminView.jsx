@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
-  fetchAdminOverview, fetchAdminTickets, updateAdminTicket, checkSystemServicesHealth, ticketsCsv,
+  fetchDirectory, saveStoreNote, fetchAdminOverview, fetchAdminTickets, updateAdminTicket, checkSystemServicesHealth, ticketsCsv,
 } from '../services/adminService';
 import { TICKET_TYPES, TICKET_STATUS_LABELS, TICKET_SEVERITIES } from '../services/feedbackService';
 import { useAdminLive, useAdminQuery } from '../hooks/useAdminLive';
@@ -291,45 +291,77 @@ function Inbox({ userId, refresh, filters, setFilters, onSaved }) {
   );
 }
 
-function Directory({ stats }) {
-  const [search, setSearch] = useState('');
-  const matches = fields => fields.join(' ').toLowerCase().includes(search.trim().toLowerCase());
-  const stores = stats.recentStores.filter(s => matches([s.name, s.slug, s.owner_email]));
-  const users = stats.recentUsers.filter(u => matches([u.full_name, u.email]));
-  return (
-    <div className="ba-stack">
-      <input className="form-control" type="search" placeholder="กรองรายชื่อล่าสุดด้วยชื่อร้าน ชื่อผู้ใช้ หรืออีเมล"
-        aria-label="กรองรายชื่อล่าสุด" value={search} onChange={e => setSearch(e.target.value)} />
-      <section className="ba-panel">
-        <h3>ร้านที่เพิ่งเปิด <small>แสดง {stores.length} จาก {stats.recentStores.length} ร้านล่าสุด</small></h3>
-        {stores.map(s => (
-          <div key={s.id} className="ba-pair">
-            <div>
-              <strong>{s.name}</strong> · {storeTypes[s.store_type] || s.store_type}
-              <small>{s.owner_email} · เปิด {date(s.created_at)}</small>
-            </div>
-            <div>
-              <span>{number(s.product_count)} สินค้า · {number(s.bill_count)} บิล</span>
-              <small>{s.last_sale_at ? 'ขายล่าสุด ' + date(s.last_sale_at) : 'ยังไม่มีบิล'}</small>
-            </div>
-          </div>
-        ))}
-      </section>
-      <section className="ba-panel">
-        <h3>บัญชีที่เพิ่งสมัคร <small>แสดง {users.length} จาก {stats.recentUsers.length} บัญชีล่าสุด</small></h3>
-        {users.map(u => (
-          <div key={u.id} className="ba-pair">
-            <div><strong>{u.full_name || 'ไม่ระบุชื่อ'}</strong><small>{u.email}</small></div>
-            <div>
-              <span>{u.is_platform_admin ? 'ผู้ดูแลระบบ' : 'ผู้ใช้ทั่วไป'} · {number(u.store_count)} ร้าน</span>
-              <small>สมัคร {date(u.created_at)}</small>
-            </div>
-          </div>
-        ))}
-      </section>
-    </div>
-  );
+function StoreDetail({s,userId,reload}) {
+  const [draft,setDraft]=useState(null);
+  const [message,setMessage]=useState('');
+  const [saving,setSaving]=useState(false);
+  const money=v=>((v||0)/100).toLocaleString('th-TH',{minimumFractionDigits:2})+' บาท';
+  const stale=draft && draft.rev!==s.revision;
+  async function save(){
+    setSaving(true);
+    try {
+      await saveStoreNote(userId,s.id,draft.text,draft.rev);
+      setMessage('บันทึกแล้ว'); setDraft(null); reload();
+    } catch(e){setMessage(e.message)} finally {setSaving(false)}
+  }
+  return <details className="op-store">
+    <summary>{s.name} · {number(s.sales.count)} บิล · {number(s.products)} สินค้า</summary>
+    <p>{storeTypes[s.type]||s.type} · เปิด {date(s.opened)} · {s.slug}</p>
+    <small>รหัสร้าน {s.id}</small>
+    <div className="op-list">{Object.entries({
+      'ขายล่าสุด':date(s.sales.last,true),'ยอดรวมตามบิล':money(s.sales.gross),'คืนเงิน':money(s.refunds),
+      'ค่าใช้จ่าย':money(s.expenses),'สมาชิก':s.members,'ประวัติสต็อก':s.movements,
+      'กะที่ยังเปิด':s.activeShifts,'ออเดอร์ออนไลน์':s.orders,'เรื่องที่แจ้ง':s.tickets
+    }).map(([k,v])=><div key={k} className="ba-pair"><span>{k}</span><b>{v}</b></div>)}</div>
+    <label>บันทึกภายในของแอดมิน {s.edited && ' · แก้ไข '+date(s.edited,true)}
+      <textarea className="form-control" rows={3} maxLength={2000} disabled={saving}
+        value={draft?.text??s.note??''} placeholder="ปัญหาที่พบ สิ่งที่คุยกับร้าน และวันติดตาม"
+        onChange={e=>{setMessage('');setDraft({text:e.target.value,rev:draft?.rev??s.revision})}}/>
+    </label>
+    <button type="button" className="btn btn-primary btn-sm" disabled={saving||!draft||!!stale} onClick={save}>บันทึกโน้ต</button>
+    {draft && <button type="button" className="btn btn-secondary btn-sm" disabled={saving} onClick={()=>{setDraft(null);setMessage('')}}>ยกเลิกการแก้ไข</button>}
+    <span role="status">{stale?' มีการแก้ไขจากที่อื่น คัดลอกข้อความก่อนโหลดใหม่':message}</span>
+  </details>
 }
+
+function Directory({data:d,error,userId,filters,change,reload,overview}) {
+  const [search,setSearch]=useState(filters.search);
+  if(!d)return <p role="status">{error||'กำลังตรวจข้อมูลบัญชี…'}</p>;
+  const today=d.traffic?.find(t=>t.day===d.today);
+  return <section className="ba-panel op-dir">
+    {error && <p role="alert">{error}</p>}
+    <h3>บัญชีและผู้เข้าชม</h3>
+    <div className="ba-stats">
+      <div><span>สมัครทั้งหมด</span><b>{number(d.registered)}</b><small>ยืนยันอีเมล {number(d.confirmed)} บัญชี</small></div>
+      <div><span>ร้านทั้งหมด</span><b>{number(d.stores)}</b><small>เจ้าของ {number(d.owners)} บัญชี</small></div>
+      <div><span>ผู้เข้าชมวันนี้</span><b>{number(today?.visitors||0)}</b><small>เบราว์เซอร์ไม่ซ้ำ</small></div>
+      <div><span>เปิดเว็บวันนี้</span><b>{number(today?.views||0)}</b><small>รวมโหลดซ้ำ</small></div>
+    </div>
+    <details><summary>สถิติรายวัน · 30 วันล่าสุด</summary>
+      <p>แสดงวันที่มีข้อมูลตามเวลาไทย เริ่มนับตั้งแต่ติดตั้ง ใช้รหัสสุ่มแยกตามเบราว์เซอร์และวัน รวมผู้ใช้เดิมที่กลับมา ไม่รวมเครื่องที่ปิดการติดตาม ตัวเลขเป็นค่าประมาณ</p>
+      {d.traffic?.map(t=><div key={t.day} className="ba-pair"><span>{t.day}</span><b>{number(t.visitors)} เบราว์เซอร์ · {number(t.views)} ครั้ง</b></div>)}
+    </details>
+    {overview?<button className="btn btn-secondary" onClick={()=>change()}>เปิดรายชื่อร้านและบัญชีทั้งหมด →</button>:<>
+    <form onSubmit={e=>{e.preventDefault();change({search:search.trim(),page:0})}}>
+      <input type="search" className="form-control" aria-label="ค้นหาบัญชีและร้าน" placeholder="ชื่อร้าน ชื่อเจ้าของ อีเมล หรือรหัส" value={search} onChange={e=>setSearch(e.target.value)}/>
+      <button className="btn btn-primary">ค้นหา</button>
+    </form>
+    <p>พบ {number(d.matches)} บัญชี · กดชื่อเพื่อดูร้านทั้งหมดของเจ้าของแต่ละคน</p>
+    {d.accounts.map(a=><details key={a.id} className="op-account">
+      <summary>{a.full_name||a.email||a.id} · {a.shops} ร้าน
+       <small>{a.stores?.map(s=>s.name).join(' · ')||'ยังไม่ได้เปิดร้าน'}</small>
+      </summary>
+      <p>{a.email} · {a.confirmed?'ยืนยันแล้ว':'ยังไม่ยืนยัน'} · สร้างโปรไฟล์ {date(a.created_at)}</p>
+      <small>{a.id}</small>
+      {a.stores?.map(s=><StoreDetail key={s.id} {...{s,userId,reload}}/>)}
+    </details>)}
+    <div className="ba-pair"><button className="btn btn-secondary" disabled={!filters.page} onClick={()=>change({...filters,page:filters.page-1})}>ก่อนหน้า</button>
+    หน้า {filters.page+1} / {Math.max(1,Math.ceil(d.matches/15))}
+    <button className="btn btn-secondary" disabled={(filters.page+1)*15>=d.matches} onClick={()=>change({...filters,page:filters.page+1})}>ถัดไป</button></div>
+    </>}
+  </section>
+}
+
 
 function Health({ stats, userId, refresh, openInbox }) {
   const { getMfaStatus, signOutAllDevices } = useAuth();
@@ -399,6 +431,8 @@ function AdminConsole({ userId }) {
   const [notice, setNotice] = useState('');
   const {version, state} = useAdminLive(userId);
   const {data:stats, error, at} = useAdminQuery(fetchAdminOverview, userId, refresh + version.overview);
+  const [lookup,setLookup]=useState({search:'',page:0});
+  const directory=useAdminQuery(fetchDirectory,userId,refresh+version.overview,lookup);
   const [seen, setSeen] = useState(null);
   const total = stats ? stats.openTickets + stats.inProgressTickets + stats.resolvedTickets : null;
   const newCount = total !== null && seen !== null ? Math.max(0, total - seen) : 0;
@@ -452,10 +486,11 @@ function AdminConsole({ userId }) {
             </button>}
           </div>
           {notice && <p role="status" className="mb-4 text-success">{notice}</p>}
+          {tab === 'overview' && <Directory {...directory} userId={userId} filters={lookup} change={()=>setTab('directory')} overview/>}
           {tab === 'overview' && <Overview stats={stats} openInbox={openInbox} userId={userId} refresh={refresh+version.feedback} />}
           {tab === 'tickets' && <Inbox key={JSON.stringify(filters)} userId={userId} refresh={refresh+version.feedback} filters={filters}
             setFilters={setFilters} onSaved={id => reload('บันทึกเรื่อง #' + id.slice(0, 8) + ' แล้ว')} />}
-          {tab === 'directory' && <Directory stats={stats} />}
+          {tab === 'directory' && <Directory {...directory} userId={userId} filters={lookup} change={setLookup} reload={reload}/>}
           {tab === 'health' && <Health stats={stats} userId={userId} refresh={refresh+version.quota} openInbox={openInbox} />}
         </>
       )}

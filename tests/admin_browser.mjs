@@ -39,14 +39,22 @@ await testBrowser(async context=>{
   let saved=false;
   const responses={
     token:{access_token:'example.test.session',refresh_token:'demo',token_type:'bearer',expires_in:3600,user},
-    user,profiles:{is_platform_admin:true, full_name:'ทดสอบ'},get_my_stores:[],
-    admin_beta_overview:overview,admin_beta_inbox:{total:1,tickets:[ticket]},admin_save_ticket:ticket,
+    user,profiles:{full_name:'ทดสอบ'},admin_eligible:true,is_platform_admin:false,get_my_stores:[],
+    admin_directory:{registered:2,confirmed:1,owners:1,stores:1,matches:1,accounts:[{id:'owner',shops:1,email:'qa@example.org',stores:[{id:'shop',name:'Demo',revision:0,sales:{count:5}}]}]},admin_note_store:{revision:1},admin_beta_overview:overview,admin_beta_inbox:{total:1,tickets:[ticket]},admin_save_ticket:ticket,
     beta_ai_usage_today:{limit_today:300,used_today:0},
     'ai-analyze':{configured:false},
   };
   await page.route(/\/(auth\/v1|rest\/v1|api)\//,route=>{
     const request=route.request();
     const key=new URL(request.url()).pathname.split('/').pop();
+    if(key==='admin_beta_overview') assert.equal(responses.is_platform_admin,true);
+    if(key==='user') return route.fulfill({json:{...user,factors:[{id:'fixture-totp',factor_type:'totp',status:'verified'}]}});
+    if(key==='challenge') return route.fulfill({json:{id:'fixture-challenge'}});
+    if(key==='verify'){
+      if(request.postDataJSON().code!=='123456') return route.fulfill({status:400,json:{message:'invalid'}});
+      responses.is_platform_admin=true;
+      return route.fulfill({json:responses.token});
+    }
     if (key==='admin_save_ticket'){
       const body=request.postDataJSON();
       saved=body.p_status==='in_progress' && body.p_ticket_id===ticket.id && body.p_admin_note==='ตรวจแล้ว';
@@ -61,6 +69,14 @@ await testBrowser(async context=>{
   await page.locator('#auth-email').fill(user.email);
   await page.locator('#auth-password').fill('example-session');
   await page.locator('form button[type=submit]').click();
+  await page.getByRole('button',{name:'ดำเนินการต่อ',exact:true}).click();
+  const otp=page.getByLabel('รหัส 6 หลัก');
+  await otp.fill('111111');
+  await page.getByRole('button',{name:'ยืนยันรหัส',exact:true}).click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await page.locator('.beta-admin').count(),0);
+  await otp.fill('123456');
+  await page.getByRole('button',{name:'ยืนยันรหัส',exact:true}).click();
   await page.locator('[data-state=live]').waitFor();
   await page.locator('.ba-arrival').first().waitFor();
   await page.waitForTimeout(600);
@@ -97,6 +113,13 @@ await testBrowser(async context=>{
   await shot(page,'node_modules/.beta-check/18-admin-mobile.png','.ba-stack');
   await page.getByText('ตั้งค่าไม่ครบ',{exact:true}).waitFor();
   assert.ok(await page.locator('.beta-admin').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.getByText('ร้านและผู้ใช้',{exact:true}).click();
+  await page.locator('.op-account summary').first().click();
+  await page.locator('.op-store summary').click();
+  await page.locator('.op-store textarea').fill('ติดตาม');
+  await page.getByText('บันทึกโน้ต',{exact:true}).click();
+  await page.locator('.op-store [role=status]').filter({hasText:'บันทึกแล้ว'}).waitFor();
+  await page.getByText('สถานะระบบ',{exact:true}).click();
   disconnect();
   await page.locator('[data-state=poll]').waitFor({timeout:3500});
   // Let the immediate refresh finish, then change data without sending a signal.

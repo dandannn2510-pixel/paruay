@@ -67,3 +67,10 @@ export function ticketsCsv(tickets) {
   const rows = tickets.map(ticket => fields.map(key => escape(ticket[key])).join(','));
   return '\uFEFF' + [fields.join(','), ...rows].join('\r\n');
 }
+
+export const fetchDirectory=(id,filters,signal)=>adminRpc(id,'admin_directory',{
+  p_search:filters.search,p_page:filters.page
+},signal);
+export const saveStoreNote=(id,store,body,rev)=>adminRpc(id,'admin_note_store',{
+  p_store:store,p_body:body,p_rev:rev
+});
